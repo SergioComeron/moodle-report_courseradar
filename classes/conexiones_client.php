@@ -98,7 +98,7 @@ class conexiones_client {
         }
 
         $cache    = \cache::make('report_courseradar', 'conexiones');
-        $cachekey = $course->id . '_' . $user->id . '_' . $tipo . '_v7';
+        $cachekey = $course->id . '_' . $user->id . '_' . $tipo . '_v12';
         if (!$force) {
             $cached = $cache->get($cachekey);
             if (is_array($cached) && isset($cached['ok'])) {
@@ -222,9 +222,10 @@ class conexiones_client {
     /**
      * One row per class, with live time and recording time side by side.
      *
-     * Calls both visionado endpoints in parallel. Rows are joined on IdReunion.
-     * DuracionReal comes from the connection report, which is the payload that has it.
-     * The card totals are not part of this response.
+     * Both sides come from GetInformeConexionesAlumno. Tipo 1 supplies TiempoZoom.
+     * Tipo 2 supplies TiempoVimeo. DuracionReal is the class length, and ValorClase
+     * fills it for a class that has not been held. A past class with no time is kept,
+     * so the rows add up to the card totals. The visionado endpoints are not called.
      *
      * @param \stdClass $course Course record.
      * @param \stdClass $user User record (needs username / idnumber).
@@ -241,69 +242,65 @@ class conexiones_client {
             return $empty;
         }
 
-        $campus   = self::campus_info();
-        $field    = $campus['userid_field'];
-        $alumnoid = (string)($user->$field ?? $user->username);
-        $aula     = trim((string)$course->idnumber);
-        if ($aula === '') {
-            $aula = trim((string)$course->shortname);
-        }
-        $body = [
-            'Origen'     => $campus['origen'],
-            'AlumnoId'   => $alumnoid,
-            'Rol'        => 'alumno',
-            'AulaMoodle' => $aula,
-        ];
-
-        try {
-            $results = self::post_many([
-                self::TIPO_DIRECTO  => '/Informes/GetVisionadoDirectoAlumno',
-                self::TIPO_DIFERIDO => '/Informes/GetVisionadoDiferidoAlumno',
-            ], $body);
-        } catch (\Throwable $e) {
-            $empty['error'] = $e->getMessage();
-            return $empty;
-        }
-
-        $liveok    = self::visionado_result_ok($results[self::TIPO_DIRECTO] ?? null);
-        $delayedok = self::visionado_result_ok($results[self::TIPO_DIFERIDO] ?? null);
-        if (!$liveok && !$delayedok) {
-            $empty['error'] = $results[self::TIPO_DIRECTO]['error']
-                ?? $results[self::TIPO_DIFERIDO]['error']
-                ?? 'All APIs failed';
-            return $empty;
-        }
-
-        $liverows = [];
-        if ($liveok) {
-            $live = self::summarise_visionado($results[self::TIPO_DIRECTO]['data'] ?? null, self::TIPO_DIRECTO);
-            $liverows = $live['rows'];
-        }
-        $delayedrows = [];
-        if ($delayedok) {
-            $delayed = self::summarise_visionado($results[self::TIPO_DIFERIDO]['data'] ?? null, self::TIPO_DIFERIDO);
-            $delayedrows = $delayed['rows'];
-        }
-
-        $sessions = self::merge_session_rows($liverows, $delayedrows);
         $liveinforme = self::fetch_tipo($course, $user, self::TIPO_DIRECTO);
         $delayedinforme = self::fetch_tipo($course, $user, self::TIPO_DIFERIDO);
+        $liveok = !empty($liveinforme['ok']);
+        $delayedok = !empty($delayedinforme['ok']);
+        if (!$liveok && !$delayedok) {
+            $empty['error'] = $liveinforme['error']
+                ?: ($delayedinforme['error'] ?: 'All APIs failed');
+            return $empty;
+        }
+
         return [
             'ok'    => true,
-            'rows'  => self::apply_class_durations(
-                $sessions,
-                !empty($liveinforme['ok']) ? $liveinforme['rows'] : [],
-                !empty($delayedinforme['ok']) ? $delayedinforme['rows'] : []
+            'rows'  => self::sessions_from_informe(
+                $liveok ? $liveinforme['rows'] : [],
+                $delayedok ? $delayedinforme['rows'] : []
             ),
             'error' => '',
         ];
     }
 
     /**
+     * Join the two connection reports into one class list.
+     *
+     * The key is the scheduled day and start time. Live seconds are TiempoZoom.
+     * Recording seconds are TiempoVimeo. Zero is a real value, not a missing class.
+     * The same future class on both reports is listed once.
+     *
+     * @param array $liverows summarise() rows for tipo 1.
+     * @param array $delayedrows summarise() rows for tipo 2.
+     * @return array
+     */
+    public static function sessions_from_informe(array $liverows, array $delayedrows): array {
+        $map = [];
+        self::accumulate_informe_session($map, $liverows, 'live');
+        self::accumulate_informe_session($map, $delayedrows, 'delayed');
+
+        $rows = [];
+        foreach ($map as $session) {
+            $session['livelabel'] = self::informe_time_label((int)$session['live']);
+            $session['delayedlabel'] = self::informe_time_label((int)$session['delayed']);
+            $classsecs = (int)$session['classseconds'];
+            $session['classlabel'] = $classsecs > 0
+                ? \report_courseradar_format_dedication($classsecs)
+                : '';
+            $session['sort'] = self::session_sort($session);
+            $rows[] = $session;
+        }
+        usort($rows, [self::class, 'compare_sessions']);
+        foreach ($rows as $index => $session) {
+            unset($rows[$index]['sort']);
+        }
+        return $rows;
+    }
+
+    /**
      * Join live and on-demand class rows into one list.
      *
      * The key is IdReunion. Without it, the scheduled date and start time are used.
-     * Newest class first. A class present on only one side keeps a zero on the other.
+     * Oldest class first. A class present on only one side keeps a zero on the other.
      *
      * @param array $liverows Rows from summarise_visionado for live classes.
      * @param array $delayedrows Rows from summarise_visionado for recordings.
@@ -398,6 +395,138 @@ class conexiones_client {
                 : '';
         }
         return $sessions;
+    }
+
+    /**
+     * Add scheduled classes that have not been held yet.
+     *
+     * Visionado only lists classes that already happened. A future asistencia has
+     * no student time, so both bars stay at 0. ValorClase is kept as the class length.
+     * The same class on the live and recording reports is added once.
+     *
+     * @param array $sessions Merged visionado rows.
+     * @param array $liverows summarise() rows for live connections.
+     * @param array $delayedrows summarise() rows for recordings.
+     * @return array
+     */
+    public static function include_future_sessions(array $sessions, array $liverows, array $delayedrows): array {
+        $seen = [];
+        foreach ($sessions as $session) {
+            if (!is_array($session)) {
+                continue;
+            }
+            $seen[self::schedule_key($session)] = true;
+        }
+        $added = false;
+        foreach ([$liverows, $delayedrows] as $rows) {
+            foreach ($rows as $row) {
+                if (!is_array($row) || empty($row['future'])) {
+                    continue;
+                }
+                $key = self::schedule_key($row);
+                if ($key === '|' || isset($seen[$key])) {
+                    continue;
+                }
+                $seen[$key] = true;
+                $session = self::blank_session($row);
+                $session['future'] = true;
+                $session['livelabel'] = '0';
+                $session['delayedlabel'] = '0';
+                $classsecs = (int)($row['classseconds'] ?? 0);
+                $session['classseconds'] = $classsecs;
+                $session['classlabel'] = $classsecs > 0
+                    ? \report_courseradar_format_dedication($classsecs)
+                    : '';
+                $sessions[] = $session;
+                $added = true;
+            }
+        }
+        if (!$added) {
+            return $sessions;
+        }
+        foreach ($sessions as $index => $session) {
+            if (!isset($session['sort'])) {
+                $sessions[$index]['sort'] = self::session_sort($session);
+            }
+        }
+        usort($sessions, [self::class, 'compare_sessions']);
+        foreach ($sessions as $index => $session) {
+            unset($sessions[$index]['sort']);
+        }
+        return $sessions;
+    }
+
+    /**
+     * Add one informe side onto the class map.
+     *
+     * @param array $map Schedule key to session. Updated in place.
+     * @param array $rows summarise() rows.
+     * @param string $side live or delayed.
+     */
+    private static function accumulate_informe_session(array &$map, array $rows, string $side): void {
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $key = self::schedule_key($row);
+            if ($key === '|') {
+                continue;
+            }
+            if (!isset($map[$key])) {
+                $session = self::blank_session($row);
+                $session['future'] = !empty($row['future']);
+                $session['classseconds'] = 0;
+                $session['planseconds'] = 0;
+                $map[$key] = $session;
+            }
+            $secs = (int)($row['seconds'] ?? 0);
+            if ($secs > (int)$map[$key][$side]) {
+                $map[$key][$side] = $secs;
+            }
+            // A held class wins when the two reports disagree about Futura.
+            if (empty($row['future'])) {
+                $map[$key]['future'] = false;
+            }
+            $classsecs = (int)($row['classseconds'] ?? 0);
+            if ((int)$map[$key]['classseconds'] <= 0 && $classsecs > 0) {
+                $map[$key]['classseconds'] = $classsecs;
+            }
+            $plansecs = (int)($row['planseconds'] ?? 0);
+            if ((int)$map[$key]['planseconds'] <= 0 && $plansecs > 0) {
+                $map[$key]['planseconds'] = $plansecs;
+            }
+            if ($map[$key]['end'] === '' && !empty($row['end'])) {
+                $map[$key]['end'] = (string)$row['end'];
+            }
+            if ($map[$key]['start'] === '' && !empty($row['start'])) {
+                $map[$key]['start'] = (string)$row['start'];
+            }
+        }
+    }
+
+    /**
+     * Label for a student time that the informe did return.
+     *
+     * Zero stays 0. The dedication formatter uses an em dash for an unknown zero.
+     *
+     * @param int $seconds
+     * @return string
+     */
+    private static function informe_time_label(int $seconds): string {
+        if ($seconds <= 0) {
+            return '0';
+        }
+        return \report_courseradar_format_dedication($seconds);
+    }
+
+    /**
+     * Date and start time, used to avoid listing a future class twice.
+     *
+     * @param array $row
+     * @return string
+     */
+    private static function schedule_key(array $row): string {
+        return trim((string)($row['when'] ?? '')) . '|' . trim((string)($row['start'] ?? ''));
     }
 
     /**
@@ -534,13 +663,19 @@ class conexiones_client {
                 continue;
             }
             $secs = self::extract_seconds($item);
-            $seconds += $secs;
             $classsecs = self::class_seconds($item);
-            $when  = self::first_string($item, ['Dia', 'Fecha', 'FechaInicio', 'FechaSesion', 'Date']);
+            $start = self::first_string($item, ['Inicio', 'HoraInicio', 'HoraInicioZoom']);
             $title = self::first_string($item, [
                 'Sesion', 'Sesión', 'Titulo', 'Título', 'Nombre', 'Descripcion', 'Descripción',
             ]);
-            $start = self::first_string($item, ['Inicio', 'HoraInicio', 'HoraInicioZoom']);
+            // A day total with no start, no class length and no title is not a
+            // session. Keep it only when it carries watch time, so that side
+            // can be drawn on its own.
+            if ($start === '' && $classsecs <= 0 && $title === '' && $secs <= 0) {
+                continue;
+            }
+            $seconds += $secs;
+            $when  = self::first_string($item, ['Dia', 'Fecha', 'FechaInicio', 'FechaSesion', 'Date']);
             $end   = self::first_string($item, ['Fin', 'HoraFin', 'HoraFinZoom']);
             $sess  = self::first_string($item, ['Sesion', 'Sesión']);
             $rows[] = [
@@ -550,8 +685,11 @@ class conexiones_client {
                 'start'         => $start,
                 'end'           => $end,
                 'duration'      => $secs > 0 ? \report_courseradar_format_dedication($secs) : '',
+                'seconds'       => $secs,
                 'classseconds'  => $classsecs,
                 'classduration' => $classsecs > 0 ? \report_courseradar_format_dedication($classsecs) : '',
+                'planseconds'   => self::plan_seconds($item),
+                'future'        => !empty($item['Futura']),
             ];
         }
 
@@ -561,12 +699,12 @@ class conexiones_client {
         $out['seconds'] = $seconds;
         $out['count']   = count($rows);
         $out['rows']    = $rows;
+        $general = (isset($data['General']) && is_array($data['General'])) ? $data['General'] : [];
         if ($seconds > 0) {
             $out['label'] = \report_courseradar_format_dedication($seconds);
-        } else if ($out['count'] > 0) {
+        } else if ($out['count'] > 0 && !self::has_explicit_hours($general)) {
             $out['label'] = (string)$out['count'];
         }
-        $general = (isset($data['General']) && is_array($data['General'])) ? $data['General'] : [];
         $percent = self::extract_percent($general, $tipo);
         if ($percent !== null) {
             $out['percent'] = $percent;
@@ -879,7 +1017,7 @@ class conexiones_client {
     }
 
     /**
-     * Sort value for a class date. Missing dates sort last when newest-first.
+     * Sort value for a class date. Missing dates sort last.
      *
      * @param array $row
      * @return int
@@ -888,30 +1026,30 @@ class conexiones_client {
         $when = trim((string)($row['when'] ?? ''));
         $start = trim((string)($row['start'] ?? ''));
         if ($when === '') {
-            return 0;
+            return PHP_INT_MAX;
         }
         $raw = $start === '' ? $when : ($when . ' ' . $start);
         $format = $start === '' ? 'd/m/Y' : 'd/m/Y H:i';
         $parsed = \DateTime::createFromFormat('!' . $format, $raw);
         if (!$parsed instanceof \DateTime) {
-            return 0;
+            return PHP_INT_MAX;
         }
         $errors = \DateTime::getLastErrors();
         if (is_array($errors) && ($errors['warning_count'] || $errors['error_count'])) {
-            return 0;
+            return PHP_INT_MAX;
         }
         return $parsed->getTimestamp();
     }
 
     /**
-     * Newest scheduled class first.
+     * Oldest scheduled class first. A missing date stays at the end.
      *
      * @param array $a
      * @param array $b
      * @return int
      */
     private static function compare_sessions(array $a, array $b): int {
-        return ($b['sort'] ?? 0) <=> ($a['sort'] ?? 0);
+        return ($a['sort'] ?? PHP_INT_MAX) <=> ($b['sort'] ?? PHP_INT_MAX);
     }
 
     /**
@@ -1165,7 +1303,8 @@ class conexiones_client {
      */
     private static function extract_seconds(array $item): int {
         $preferred = [
-            'TiempoTotal', 'TiempoVimeo', 'TiempoParcial', 'Horas', 'HorasVimeo', 'Duracion',
+            'TiempoZoom', 'TiempoTotal', 'TiempoVimeo', 'TiempoParcial',
+            'HorasZoom', 'Horas', 'HorasVimeo', 'Duracion',
         ];
         foreach ($preferred as $key) {
             if (!isset($item[$key]) || is_array($item[$key]) || self::skip_duration_key($key)) {
@@ -1190,9 +1329,13 @@ class conexiones_client {
                 || strpos($k, 'duration') !== false
                 || strpos($k, 'horas') !== false
                 || strpos($k, 'vimeo') !== false;
-            $parsed = self::value_to_seconds($value, $lookslike);
-            if ($parsed > 0) {
-                return $parsed;
+            // ValorClase is "1h 30'" but it is not student time. Only keys that
+            // name a duration may be parsed from the remaining fields.
+            if ($lookslike) {
+                $parsed = self::value_to_seconds($value, true);
+                if ($parsed > 0) {
+                    return $parsed;
+                }
             }
             if (!is_numeric($value)) {
                 continue;
@@ -1220,29 +1363,72 @@ class conexiones_client {
     }
 
     /**
-     * HorasTelepresencia is the planned course length. DuracionReal is the class length.
+     * Whether General already states the student's total, including an explicit zero.
      *
-     * Neither one is the time the student was connected or watching.
+     * A list of classes must not replace that zero with the number of rows.
+     *
+     * @param array $general General object from the connection report.
+     * @return bool
+     */
+    private static function has_explicit_hours(array $general): bool {
+        foreach (['Horas', 'HorasZoom', 'HorasVimeo'] as $key) {
+            if (array_key_exists($key, $general) && !is_array($general[$key])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * HorasTelepresencia is the planned course length.
+     * DuracionReal and ValorClase are the class length, not the student time.
      *
      * @param string $key
      * @return bool
      */
     private static function skip_duration_key(string $key): bool {
         $key = strtolower($key);
-        return strpos($key, 'telepresencia') !== false || $key === 'duracionreal';
+        return strpos($key, 'telepresencia') !== false
+            || $key === 'duracionreal'
+            || $key === 'valorclase';
     }
 
     /**
-     * Real class length in seconds. DuracionReal is the only field the report uses for it.
+     * Scheduled length in seconds. This is the 100 % of a session bar.
+     *
+     * ValorClase is the estimate for the slot. The informe does not report
+     * student time above it, so a longer DuracionReal must not shrink the bar.
+     *
+     * @param array $item One asistencia.
+     * @return int
+     */
+    private static function plan_seconds(array $item): int {
+        if (!isset($item['ValorClase']) || is_array($item['ValorClase'])) {
+            return 0;
+        }
+        return self::visionado_seconds($item['ValorClase']);
+    }
+
+    /**
+     * Class length in seconds.
+     *
+     * DuracionReal is how long the class actually lasted. ValorClase is the
+     * estimate, used when the session has not been held yet.
      *
      * @param array $item One asistencia.
      * @return int
      */
     private static function class_seconds(array $item): int {
-        if (!isset($item['DuracionReal']) || is_array($item['DuracionReal'])) {
+        if (isset($item['DuracionReal']) && !is_array($item['DuracionReal'])) {
+            $real = self::visionado_seconds($item['DuracionReal']);
+            if ($real > 0) {
+                return $real;
+            }
+        }
+        if (!isset($item['ValorClase']) || is_array($item['ValorClase'])) {
             return 0;
         }
-        return self::visionado_seconds($item['DuracionReal']);
+        return self::visionado_seconds($item['ValorClase']);
     }
 
     /**

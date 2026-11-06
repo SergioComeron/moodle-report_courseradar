@@ -54,7 +54,7 @@ $refresh = optional_param('refresh', 0, PARAM_BOOL);
 header('Content-Type: application/json; charset=utf-8');
 
 // Per-class detail for the student session list. Totals stay on the stored report.
-// Without tipo, both visionado endpoints are loaded and joined by class.
+// Without tipo, both informe types are joined by class. Tipo still loads one visionado call.
 $visionado = optional_param('visionado', 0, PARAM_BOOL);
 if ($visionado) {
     $tipo = optional_param('tipo', 0, PARAM_INT);

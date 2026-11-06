@@ -1249,6 +1249,12 @@ function crRenderConexDetail(data) {
 
 function crConexRowsList(rows, isLive) {
     var totalStr = <?php echo json_encode(get_string('visionadototal', 'report_courseradar')); ?>;
+    rows = rows.filter(function(row) {
+        if (row.future) {
+            return false;
+        }
+        return !!row.duration;
+    });
     if (!rows.length) {
         return '<p class="small text-muted mb-0">' + <?php echo json_encode(get_string('conexionesnodetail', 'report_courseradar')); ?> + '</p>';
     }

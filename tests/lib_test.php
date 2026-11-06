@@ -777,7 +777,7 @@ final class lib_test extends \advanced_testcase {
     }
 
     /**
-     * Real UDIMA payload (datosInforme + Asistencias + TiempoVimeo) is summarised.
+     * A day row that carries watch time is listed. The card still uses General.
      */
     public function test_conexiones_summarise_datos_informe_asistencias(): void {
         $data = [
@@ -798,8 +798,78 @@ final class lib_test extends \advanced_testcase {
         $out = \report_courseradar\conexiones_client::summarise($data);
         $this->assertTrue($out['ok']);
         $this->assertSame(2, $out['count']);
-        $this->assertSame(5 * 3600 + 43 * 60, $out['seconds']);
         $this->assertSame('30/09/2025', $out['rows'][0]['when']);
+        $this->assertSame('', $out['rows'][0]['start']);
+        $this->assertSame(5 * 3600 + 43 * 60, $out['seconds']);
+    }
+
+    /**
+     * A zero day row is dropped. A day row with watch time stays, next to the class.
+     */
+    public function test_conexiones_summarise_skips_day_row_without_a_class(): void {
+        $out = \report_courseradar\conexiones_client::summarise([
+            'datosInforme' => [
+                'General' => [
+                    'HorasVimeo' => "1h 15'",
+                    'PorcentajeDiferido' => '4.38%',
+                ],
+                'Asistencias' => [
+                    ['Dia' => '01/10/2026', 'TiempoVimeo' => "0h 0'", 'Futura' => false],
+                    ['Dia' => '22/10/2026', 'TiempoVimeo' => "1h 15'", 'Futura' => false],
+                    [
+                        'Dia' => '22/10/2026',
+                        'Inicio' => '10:30',
+                        'Fin' => '12:00',
+                        'ValorClase' => "1h 30'",
+                        'DuracionReal' => "1h 31'",
+                        'TiempoVimeo' => "0h 0'",
+                        'Futura' => false,
+                    ],
+                ],
+            ],
+        ], \report_courseradar\conexiones_client::TIPO_DIFERIDO);
+        $this->assertSame(2, $out['count']);
+        $this->assertSame('22/10/2026', $out['rows'][0]['when']);
+        $this->assertSame('', $out['rows'][0]['start']);
+        $this->assertSame(75 * 60, $out['rows'][0]['seconds']);
+        $this->assertSame('10:30', $out['rows'][1]['start']);
+        $this->assertSame(0, $out['rows'][1]['seconds']);
+        $this->assertSame(75 * 60, $out['seconds']);
+        $this->assertSame('1h 15m · 4.38%', $out['label']);
+    }
+
+    /**
+     * Watch time with no start stays on its own row and does not fill the class.
+     */
+    public function test_sessions_from_informe_keeps_day_watch_apart_from_the_class(): void {
+        $rows = \report_courseradar\conexiones_client::sessions_from_informe(
+            [[
+                'when' => '22/10/2026',
+                'start' => '10:30',
+                'end' => '12:00',
+                'seconds' => 0,
+                'classseconds' => 91 * 60,
+                'planseconds' => 90 * 60,
+                'future' => false,
+            ]],
+            [[
+                'when' => '22/10/2026',
+                'start' => '',
+                'end' => '',
+                'seconds' => 75 * 60,
+                'classseconds' => 0,
+                'planseconds' => 0,
+                'future' => false,
+            ]]
+        );
+        $bykey = [];
+        foreach ($rows as $row) {
+            $bykey[$row['when'] . '|' . $row['start']] = $row;
+        }
+        $this->assertSame(0, $bykey['22/10/2026|10:30']['delayed']);
+        $this->assertSame(75 * 60, $bykey['22/10/2026|']['delayed']);
+        $this->assertSame(0, $bykey['22/10/2026|']['live']);
+        $this->assertSame('', $bykey['22/10/2026|']['classlabel']);
     }
 
     /**
@@ -964,6 +1034,298 @@ final class lib_test extends \advanced_testcase {
     }
 
     /**
+     * New informe: student time is HorasZoom/TiempoZoom or HorasVimeo/TiempoVimeo.
+     * ValorClase is only the class length, and only when DuracionReal is absent.
+     */
+    public function test_conexiones_summarise_new_informe_keeps_class_value_apart(): void {
+        $live = \report_courseradar\conexiones_client::summarise([
+            'datosInforme' => [
+                'General' => [
+                    'HorasTelepresencia' => "18h 0'",
+                    'HorasZoom' => "0h 18'",
+                    'PorcentajeDirecto' => '1.69%',
+                ],
+                'Asistencias' => [
+                    [
+                        'Dia' => '23/09/2026',
+                        'Sesion' => '1',
+                        'Inicio' => '19:00',
+                        'Fin' => '20:30',
+                        'ValorClase' => "1h 30'",
+                        'DuracionReal' => "1h 44'",
+                        'TiempoZoom' => "0h 18'",
+                        'Futura' => false,
+                    ],
+                    [
+                        'Dia' => '14/10/2026',
+                        'Inicio' => '19:00',
+                        'Fin' => '20:30',
+                        'ValorClase' => "1h 22'",
+                        'DuracionReal' => "1h 22'",
+                        'TiempoZoom' => "0h 0'",
+                        'Futura' => false,
+                    ],
+                    [
+                        'Dia' => '04/11/2026',
+                        'Inicio' => '19:00',
+                        'Fin' => '20:30',
+                        'ValorClase' => "1h 30'",
+                        'Futura' => true,
+                    ],
+                ],
+                'Conexiones' => [
+                    ['TiempoZoom' => "9h 0'", 'TiempoParcial' => "9h 0'", 'Cuenta' => true],
+                ],
+            ],
+        ], \report_courseradar\conexiones_client::TIPO_DIRECTO);
+        $this->assertSame(18 * 60, $live['seconds']);
+        $this->assertSame('18m · 1.69%', $live['label']);
+        $this->assertSame('18m', $live['rows'][0]['duration']);
+        $this->assertSame('1h 44m', $live['rows'][0]['classduration']);
+        $this->assertSame(90 * 60, $live['rows'][0]['planseconds']);
+        $this->assertSame('', $live['rows'][1]['duration']);
+        $this->assertSame('1h 22m', $live['rows'][1]['classduration']);
+        $this->assertSame(82 * 60, $live['rows'][1]['planseconds']);
+        $this->assertSame('', $live['rows'][2]['duration']);
+        $this->assertSame('1h 30m', $live['rows'][2]['classduration']);
+        $this->assertSame(90 * 60, $live['rows'][2]['planseconds']);
+        $this->assertFalse($live['rows'][0]['future']);
+        $this->assertTrue($live['rows'][2]['future']);
+
+        $delayed = \report_courseradar\conexiones_client::summarise([
+            'datosInforme' => [
+                'General' => [
+                    'HorasTelepresencia' => "18h 0'",
+                    'HorasVimeo' => "2h 34'",
+                    'PorcentajeDiferido' => '14.33%',
+                ],
+                'Asistencias' => [
+                    [
+                        'Dia' => '23/09/2026',
+                        'Inicio' => '19:30',
+                        'Fin' => '21:00',
+                        'ValorClase' => "1h 30'",
+                        'DuracionReal' => "1h 44'",
+                        'TiempoVimeo' => "1h 2'",
+                        'Futura' => false,
+                    ],
+                    [
+                        'Dia' => '04/11/2026',
+                        'Inicio' => '19:00',
+                        'Fin' => '20:30',
+                        'ValorClase' => "1h 30'",
+                        'Futura' => true,
+                    ],
+                ],
+            ],
+        ], \report_courseradar\conexiones_client::TIPO_DIFERIDO);
+        $this->assertSame(2 * 3600 + 34 * 60, $delayed['seconds']);
+        $this->assertSame('2h 34m · 14.33%', $delayed['label']);
+        $this->assertSame('1h 2m', $delayed['rows'][0]['duration']);
+        $this->assertSame('1h 44m', $delayed['rows'][0]['classduration']);
+        $this->assertSame(90 * 60, $delayed['rows'][0]['planseconds']);
+        $this->assertSame('', $delayed['rows'][1]['duration']);
+        $this->assertSame('1h 30m', $delayed['rows'][1]['classduration']);
+    }
+
+    /**
+     * An explicit zero in HorasZoom stays zero when every class is only a length.
+     */
+    public function test_conexiones_summarise_explicit_zero_is_not_the_row_count(): void {
+        $absent = \report_courseradar\conexiones_client::summarise([
+            'datosInforme' => [
+                'General' => [
+                    'HorasZoom' => "0h 0'",
+                    'PorcentajeDirecto' => '0%',
+                ],
+                'Asistencias' => [
+                    ['Dia' => '29/09/2026', 'ValorClase' => "1h 15'", 'DuracionReal' => "1h 15'"],
+                    ['Dia' => '03/11/2026', 'ValorClase' => "1h 30'", 'Futura' => true],
+                ],
+            ],
+        ], \report_courseradar\conexiones_client::TIPO_DIRECTO);
+        $this->assertSame(0, $absent['seconds']);
+        $this->assertSame('0 · 0%', $absent['label']);
+        $this->assertSame('', $absent['rows'][0]['duration']);
+        $this->assertSame('1h 15m', $absent['rows'][0]['classduration']);
+        $this->assertFalse($absent['rows'][0]['future']);
+        $this->assertSame('1h 30m', $absent['rows'][1]['classduration']);
+        $this->assertTrue($absent['rows'][1]['future']);
+    }
+
+    /**
+     * A future class is listed with both times at 0. One already in visionado is not repeated.
+     */
+    public function test_include_future_sessions_adds_unheld_classes_at_zero(): void {
+        $sessions = [
+            ['when' => '23/09/2026', 'start' => '19:00', 'live' => 18 * 60, 'delayed' => 0, 'livelabel' => '18m', 'delayedlabel' => '—'],
+        ];
+        $informe = [
+            [
+                'when' => '23/09/2026',
+                'start' => '19:00',
+                'future' => false,
+                'classseconds' => 104 * 60,
+            ],
+            [
+                'when' => '04/11/2026',
+                'start' => '19:00',
+                'end' => '20:30',
+                'future' => true,
+                'classseconds' => 90 * 60,
+            ],
+            [
+                'when' => '04/11/2026',
+                'start' => '19:00',
+                'end' => '20:30',
+                'future' => true,
+                'classseconds' => 90 * 60,
+            ],
+        ];
+        $rows = \report_courseradar\conexiones_client::include_future_sessions($sessions, $informe, $informe);
+        $this->assertCount(2, $rows);
+        $this->assertSame('23/09/2026', $rows[0]['when']);
+        $this->assertSame(18 * 60, $rows[0]['live']);
+        $this->assertSame('04/11/2026', $rows[1]['when']);
+        $this->assertSame('19:00', $rows[1]['start']);
+        $this->assertSame(0, $rows[1]['live']);
+        $this->assertSame(0, $rows[1]['delayed']);
+        $this->assertSame('0', $rows[1]['livelabel']);
+        $this->assertSame('0', $rows[1]['delayedlabel']);
+        $this->assertTrue($rows[1]['future']);
+        $this->assertSame('1h 30m', $rows[1]['classlabel']);
+    }
+
+    /**
+     * Session rows use TiempoZoom and TiempoVimeo. A past class at zero is kept.
+     */
+    public function test_sessions_from_informe_uses_zoom_and_vimeo(): void {
+        $live = \report_courseradar\conexiones_client::summarise([
+            'Asistencias' => [
+                [
+                    'Dia' => '30/09/2026',
+                    'Inicio' => '16:30',
+                    'Fin' => '18:00',
+                    'TiempoZoom' => "0h 0'",
+                    'DuracionReal' => "1h 4'",
+                ],
+                [
+                    'Dia' => '01/10/2026',
+                    'Inicio' => '12:00',
+                    'TiempoZoom' => "0h 0'",
+                    'DuracionReal' => "1h 13'",
+                ],
+                [
+                    'Dia' => '08/10/2026',
+                    'Inicio' => '12:00',
+                    'TiempoZoom' => "1h 30'",
+                    'ValorClase' => "1h 30'",
+                    'DuracionReal' => "1h 46'",
+                ],
+                [
+                    'Dia' => '03/11/2026',
+                    'Inicio' => '19:30',
+                    'TiempoZoom' => "1h 30'",
+                    'DuracionReal' => "2h 0'",
+                ],
+                [
+                    'Dia' => '05/11/2026',
+                    'Inicio' => '12:00',
+                    'ValorClase' => "1h 30'",
+                    'Futura' => true,
+                ],
+            ],
+        ], \report_courseradar\conexiones_client::TIPO_DIRECTO);
+        $delayed = \report_courseradar\conexiones_client::summarise([
+            'Asistencias' => [
+                [
+                    'Dia' => '30/09/2026',
+                    'Inicio' => '16:30',
+                    'TiempoVimeo' => "1h 4'",
+                    'DuracionReal' => "1h 4'",
+                ],
+                [
+                    'Dia' => '01/10/2026',
+                    'Inicio' => '12:00',
+                    'TiempoVimeo' => "0h 0'",
+                    'DuracionReal' => "1h 13'",
+                ],
+                [
+                    'Dia' => '08/10/2026',
+                    'Inicio' => '12:00',
+                    'TiempoVimeo' => "0h 2'",
+                    'ValorClase' => "1h 30'",
+                    'DuracionReal' => "1h 46'",
+                ],
+                [
+                    'Dia' => '21/10/2026',
+                    'Inicio' => '16:30',
+                    'TiempoVimeo' => "1h 30'",
+                    'DuracionReal' => "2h 0'",
+                ],
+                [
+                    'Dia' => '28/10/2026',
+                    'Inicio' => '16:30',
+                    'TiempoVimeo' => "1h 30'",
+                    'DuracionReal' => "1h 34'",
+                ],
+                [
+                    'Dia' => '05/11/2026',
+                    'Inicio' => '12:00',
+                    'ValorClase' => "1h 30'",
+                    'Futura' => true,
+                ],
+            ],
+        ], \report_courseradar\conexiones_client::TIPO_DIFERIDO);
+
+        $rows = \report_courseradar\conexiones_client::sessions_from_informe($live['rows'], $delayed['rows']);
+        $bywhen = [];
+        foreach ($rows as $row) {
+            $bywhen[$row['when'] . ' ' . $row['start']] = $row;
+        }
+
+        $this->assertCount(7, $rows);
+        $this->assertSame(0, $bywhen['30/09/2026 16:30']['live']);
+        $this->assertSame('0', $bywhen['30/09/2026 16:30']['livelabel']);
+        $this->assertSame(64 * 60, $bywhen['30/09/2026 16:30']['delayed']);
+        $this->assertSame('1h 4m', $bywhen['30/09/2026 16:30']['delayedlabel']);
+        $this->assertSame('1h 4m', $bywhen['30/09/2026 16:30']['classlabel']);
+        $this->assertFalse($bywhen['30/09/2026 16:30']['future']);
+
+        $this->assertSame(0, $bywhen['01/10/2026 12:00']['live']);
+        $this->assertSame(0, $bywhen['01/10/2026 12:00']['delayed']);
+        $this->assertSame('0', $bywhen['01/10/2026 12:00']['delayedlabel']);
+        $this->assertSame('1h 13m', $bywhen['01/10/2026 12:00']['classlabel']);
+        $this->assertFalse($bywhen['01/10/2026 12:00']['future']);
+
+        $this->assertSame(90 * 60, $bywhen['08/10/2026 12:00']['live']);
+        $this->assertSame('1h 30m', $bywhen['08/10/2026 12:00']['livelabel']);
+        $this->assertSame(2 * 60, $bywhen['08/10/2026 12:00']['delayed']);
+        $this->assertSame('2m', $bywhen['08/10/2026 12:00']['delayedlabel']);
+        $this->assertSame('1h 46m', $bywhen['08/10/2026 12:00']['classlabel']);
+        $this->assertSame(90 * 60, $bywhen['08/10/2026 12:00']['planseconds']);
+        $this->assertSame(0, $bywhen['30/09/2026 16:30']['planseconds']);
+
+        $this->assertSame(90 * 60, $bywhen['21/10/2026 16:30']['delayed']);
+        $this->assertSame('1h 30m', $bywhen['21/10/2026 16:30']['delayedlabel']);
+        $this->assertSame(0, $bywhen['21/10/2026 16:30']['live']);
+        $this->assertSame('2h', $bywhen['21/10/2026 16:30']['classlabel']);
+
+        $this->assertSame(90 * 60, $bywhen['28/10/2026 16:30']['delayed']);
+        $this->assertSame('1h 34m', $bywhen['28/10/2026 16:30']['classlabel']);
+
+        $this->assertSame(90 * 60, $bywhen['03/11/2026 19:30']['live']);
+        $this->assertSame(0, $bywhen['03/11/2026 19:30']['delayed']);
+        $this->assertSame('2h', $bywhen['03/11/2026 19:30']['classlabel']);
+
+        $this->assertSame('05/11/2026', $rows[6]['when']);
+        $this->assertTrue($rows[6]['future']);
+        $this->assertSame('0', $rows[6]['livelabel']);
+        $this->assertSame('0', $rows[6]['delayedlabel']);
+        $this->assertSame('1h 30m', $rows[6]['classlabel']);
+    }
+
+    /**
      * Live visionado is one row per class. The clock in FechaInicio is not a duration.
      */
     public function test_visionado_directo_scheduled_class(): void {
@@ -1030,7 +1392,7 @@ final class lib_test extends \advanced_testcase {
     }
 
     /**
-     * Live and recording times for the same class share one row. Newest class first.
+     * Live and recording times for the same class share one row. Oldest class first.
      */
     public function test_visionado_merges_live_and_recording_by_reunion(): void {
         $live = \report_courseradar\conexiones_client::summarise_visionado([
@@ -1065,18 +1427,18 @@ final class lib_test extends \advanced_testcase {
 
         $rows = \report_courseradar\conexiones_client::merge_session_rows($live['rows'], $delayed['rows']);
         $this->assertCount(2, $rows);
-        $this->assertSame('08/10/2026', $rows[0]['when']);
-        $this->assertSame(20 * 60, $rows[0]['live']);
-        $this->assertSame(0, $rows[0]['delayed']);
-        $this->assertSame('—', $rows[0]['delayedlabel']);
-        $this->assertSame(3600, $rows[0]['scheduled']);
-        $this->assertSame('01/10/2026', $rows[1]['when']);
-        $this->assertSame(45 * 60, $rows[1]['live']);
-        $this->assertSame(70 * 60, $rows[1]['delayed']);
-        $this->assertSame('1h 10m', $rows[1]['delayedlabel']);
-        $this->assertSame(2 * 3600, $rows[1]['scheduled']);
-        $this->assertSame('18:00', $rows[1]['start']);
-        $this->assertSame('20:00', $rows[1]['end']);
+        $this->assertSame('01/10/2026', $rows[0]['when']);
+        $this->assertSame(45 * 60, $rows[0]['live']);
+        $this->assertSame(70 * 60, $rows[0]['delayed']);
+        $this->assertSame('1h 10m', $rows[0]['delayedlabel']);
+        $this->assertSame(2 * 3600, $rows[0]['scheduled']);
+        $this->assertSame('18:00', $rows[0]['start']);
+        $this->assertSame('20:00', $rows[0]['end']);
+        $this->assertSame('08/10/2026', $rows[1]['when']);
+        $this->assertSame(20 * 60, $rows[1]['live']);
+        $this->assertSame(0, $rows[1]['delayed']);
+        $this->assertSame('—', $rows[1]['delayedlabel']);
+        $this->assertSame(3600, $rows[1]['scheduled']);
     }
 
     /**
