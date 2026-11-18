@@ -467,6 +467,7 @@ document.addEventListener('DOMContentLoaded', function() {
     var visionadoLoading = {{#quote}}{{#str}}visionadoloading, report_courseradar{{/str}}{{/quote}};
     var visionadoAt = {{#quote}}{{#str}}visionadoat, report_courseradar{{/str}}{{/quote}};
     var visionadoTotal = {{#quote}}{{#str}}visionadototal, report_courseradar{{/str}}{{/quote}};
+    var visionadoCounts = {{#quote}}{{#str}}visionadocounts, report_courseradar{{/str}}{{/quote}};
     var visionadoAttended = {{#quote}}{{#str}}visionadoattended, report_courseradar{{/str}}{{/quote}};
     var visionadoWatched = {{#quote}}{{#str}}visionadowatched, report_courseradar{{/str}}{{/quote}};
     var visionadoDeferred = {{#quote}}{{#str}}visionadodeferred, report_courseradar{{/str}}{{/quote}};
@@ -480,6 +481,21 @@ document.addEventListener('DOMContentLoaded', function() {
         return String(value == null ? '' : value).replace(/[&<>"']/g, function(ch) {
             return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch];
         });
+    };
+    var formatClock = function(seconds) {
+        var total = Math.floor(Number(seconds) || 0);
+        if (total <= 0) {
+            return '';
+        }
+        var hours = Math.floor(total / 3600);
+        var mins = Math.floor((total % 3600) / 60);
+        if (hours > 0) {
+            return mins > 0 ? hours + 'h ' + mins + 'm' : hours + 'h';
+        }
+        if (mins > 0) {
+            return mins + 'm';
+        }
+        return '< 1m';
     };
     var columnHeight = function(seconds, scale) {
         if (!(scale > 0) || !(seconds > 0)) {
@@ -519,6 +535,12 @@ document.addEventListener('DOMContentLoaded', function() {
             if (row.classlabel) {
                 html += '<div class="text-muted cr-session-clock"><span class="cr-session-kind">'
                     + escSession(visionadoTotal) + '</span> ' + escSession(row.classlabel) + '</div>';
+                var planSeconds = Number(row.planseconds) || 0;
+                var realSeconds = Number(row.classseconds) || 0;
+                if (!upcoming && planSeconds > 0 && realSeconds > planSeconds) {
+                    var counted = escSession(visionadoCounts).replace('{$a}', escSession(formatClock(planSeconds)));
+                    html += '<div class="small text-muted cr-session-counts">' + counted + '</div>';
+                }
             }
             html += '</div><div class="cr-session-cols">';
             if (showLive) {
@@ -655,6 +677,7 @@ document.addEventListener('DOMContentLoaded', function() {
 .cr-student .cr-session:last-child { border-bottom: 0; }
 .cr-student .cr-session-when { flex: 0 0 auto; white-space: nowrap; }
 .cr-student .cr-session-clock { white-space: nowrap; }
+.cr-student .cr-session-counts { white-space: normal; line-height: 1.25; max-width: 16rem; }
 .cr-student .cr-session-cols {
     display: flex;
     flex: 1 1 auto;
