@@ -229,11 +229,14 @@ if ($isstudentview) {
 
     $conexioneslive    = null;
     $conexionesdelayed = null;
+    $conexionsessionsjson = '[]';
     if ($showconexiones) {
         $stored = \report_courseradar\conexiones_store::get($courseid, $myid);
         $export = \report_courseradar\conexiones_store::export($stored);
         $conexioneslive    = $export['live'];
         $conexionesdelayed = $export['delayed'];
+        $conexionsessionsjson = json_encode($export['sessions'] ?? [],
+            JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
     }
 
     // Pending resources: visible to me, not yet visited, with a viewable URL.
@@ -319,6 +322,7 @@ if ($isstudentview) {
         'conexionesliverows' => $conexioneslive['rows'] ?? [],
         'conexionesdelayedrows' => $conexionesdelayed['rows'] ?? [],
         'hasconexionesrows' => !empty($conexioneslive['rows']) || !empty($conexionesdelayed['rows']),
+        'conexionsessionsjson' => $conexionsessionsjson,
 
         'pendingcolclass' => $showchart ? 'col-lg-6' : 'col-12',
         'chartcolclass' => $showpending ? 'col-lg-6' : 'col-12',
@@ -1086,6 +1090,11 @@ function crLoadConexiones() {
                     liveCell.setAttribute('data-delayed-rows', JSON.stringify((data.delayed && data.delayed.rows) || []));
                     liveCell.setAttribute('data-live-label', (data.live && data.live.label) || '');
                     liveCell.setAttribute('data-delayed-label', (data.delayed && data.delayed.label) || '');
+                    var openSlot = document.querySelector('[data-cr-conex-detail="' + uid + '"]');
+                    var openRow = openSlot ? openSlot.closest('tr') : null;
+                    if (openSlot && openRow && openRow.style.display === 'table-row') {
+                        crPaintConexDetail(openSlot);
+                    }
                 }
                 setStatusDone(data.timefetched || 0);
             })
@@ -1186,38 +1195,51 @@ function crToggle(btn, rowId) {
         row.style.display = 'table-row';
         btn.classList.add('cr-btn-active');
         var slot = row.querySelector('[data-cr-conex-detail]');
-        if (slot && slot.getAttribute('data-loaded') !== '1') {
-            crLoadConexDetail(slot);
+        if (slot) {
+            crPaintConexDetail(slot);
         }
     }
 }
 
-function crLoadConexDetail(slot) {
-    var uid = slot.getAttribute('data-cr-conex-detail');
-    var courseid = <?php echo (int)$courseid; ?>;
-    var sesskey = (typeof M !== 'undefined' && M.cfg) ? M.cfg.sesskey : '';
-    var base = M.cfg.wwwroot + '/report/courseradar/conexiones.php'
-        + '?id=' + courseid + '&userid=' + uid + '&sesskey=' + encodeURIComponent(sesskey);
-    var load = function(refresh) {
-        var url = base + (refresh ? '&refresh=1' : '');
-        fetch(url, {credentials: 'same-origin'})
-            .then(function(r) { return r.json(); })
-            .then(function(data) {
-                var liveRows = crConexRows(data.live);
-                var delayedRows = crConexRows(data.delayed);
-                var hasTime = (data.live && data.live.seconds) || (data.delayed && data.delayed.seconds);
-                if (!refresh && !liveRows.length && !delayedRows.length && hasTime) {
-                    load(true);
-                    return;
-                }
-                slot.setAttribute('data-loaded', '1');
-                slot.innerHTML = crRenderConexDetail(data);
-            })
-            .catch(function() {
-                slot.textContent = '—';
-            });
+function crStoredConex(cell) {
+    var empty = {label: '', rows: []};
+    if (!cell) {
+        return {live: empty, delayed: empty};
+    }
+    var parse = function(raw) {
+        if (!raw) {
+            return [];
+        }
+        try {
+            var parsed = JSON.parse(raw);
+            return Array.isArray(parsed) ? parsed : [];
+        } catch (e) {
+            return [];
+        }
     };
-    load(true);
+    return {
+        live: {
+            label: cell.getAttribute('data-live-label') || '',
+            rows: parse(cell.getAttribute('data-live-rows'))
+        },
+        delayed: {
+            label: cell.getAttribute('data-delayed-label') || '',
+            rows: parse(cell.getAttribute('data-delayed-rows'))
+        }
+    };
+}
+
+function crPaintConexDetail(slot) {
+    var uid = slot.getAttribute('data-cr-conex-detail');
+    var cell = document.querySelector('[data-cr-conexiones="' + uid + '"]');
+    var data = crStoredConex(cell);
+    var fresh = cell && cell.getAttribute('data-cr-fresh') === '1';
+    var hasRows = crConexRows(data.live).length || crConexRows(data.delayed).length;
+    if (!fresh && !hasRows) {
+        slot.innerHTML = '<p class="small text-muted mb-0"><span class="spinner-border spinner-border-sm" role="status"></span></p>';
+        return;
+    }
+    slot.innerHTML = crRenderConexDetail(data);
 }
 
 function crConexRows(block) {
@@ -1249,19 +1271,15 @@ function crRenderConexDetail(data) {
 
 function crConexRowsList(rows, isLive) {
     var totalStr = <?php echo json_encode(get_string('visionadototal', 'report_courseradar')); ?>;
-    rows = rows.filter(function(row) {
-        if (row.future) {
-            return false;
-        }
-        return !!row.duration;
-    });
+    var invalidStr = <?php echo json_encode(get_string('visionadorecordinginvalid', 'report_courseradar')); ?>;
+    var soonStr = <?php echo json_encode(get_string('visionadosoon', 'report_courseradar')); ?>;
     if (!rows.length) {
         return '<p class="small text-muted mb-0">' + <?php echo json_encode(get_string('conexionesnodetail', 'report_courseradar')); ?> + '</p>';
     }
     var h = '';
     rows.forEach(function(row) {
         var when = row.when || row.title || '';
-        var dur = row.duration || '';
+        var watched = row.watchlabel || row.duration || '0';
         var span = '';
         if (row.start || row.end) {
             span = (row.start || '') + (row.start && row.end ? '–' : '') + (row.end || '');
@@ -1273,8 +1291,12 @@ function crConexRowsList(rows, isLive) {
         if (row.classduration) {
             h += '<span class="text-muted">' + totalStr + ' ' + row.classduration + '</span>';
         }
-        if (dur) {
-            h += '<span class="cr-ses-dur">' + dur + '</span>';
+        h += '<span class="cr-ses-dur">' + watched + '</span>';
+        if (row.future) {
+            h += '<span class="text-muted">' + soonStr + '</span>';
+        }
+        if (row.recordingvalid === false) {
+            h += '<span class="text-muted">' + invalidStr + '</span>';
         }
         h += '</span>';
     });

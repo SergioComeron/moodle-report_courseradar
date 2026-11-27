@@ -215,6 +215,7 @@ class conexiones_store {
                 'seconds' => $row ? (int)$row->delayedseconds : 0,
                 'rows'    => $delayedrows,
             ],
+            'sessions' => conexiones_client::sessions_from_informe($liverows, $delayedrows),
             'timefetched' => $fetched,
             'stale'       => !self::is_fresh($row),
         ];

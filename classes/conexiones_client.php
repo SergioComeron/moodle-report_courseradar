@@ -98,7 +98,7 @@ class conexiones_client {
         }
 
         $cache    = \cache::make('report_courseradar', 'conexiones');
-        $cachekey = $course->id . '_' . $user->id . '_' . $tipo . '_v12';
+        $cachekey = $course->id . '_' . $user->id . '_' . $tipo . '_v15';
         if (!$force) {
             $cached = $cache->get($cachekey);
             if (is_array($cached) && isset($cached['ok'])) {
@@ -222,10 +222,12 @@ class conexiones_client {
     /**
      * One row per class, with live time and recording time side by side.
      *
-     * Both sides come from GetInformeConexionesAlumno. Tipo 1 supplies TiempoZoom.
-     * Tipo 2 supplies TiempoVimeo. DuracionReal is the class length, and ValorClase
-     * fills it for a class that has not been held. A past class with no time is kept,
-     * so the rows add up to the card totals. The visionado endpoints are not called.
+     * Both sides come from GetInformeConexionesAlumno. Each sentence shows the
+     * text the informe sent: TiempoZoom or TiempoVimeo when present, otherwise
+     * PorcentajeVisionado. The bar still uses ValorClase times that percentage
+     * when the time field is absent. DuracionReal is the class length when present.
+     * ValorClase fills that length and is the 100 % of the bar. A past class with
+     * no time is kept. The visionado endpoints are not called.
      *
      * @param \stdClass $course Course record.
      * @param \stdClass $user User record (needs username / idnumber).
@@ -265,9 +267,9 @@ class conexiones_client {
     /**
      * Join the two connection reports into one class list.
      *
-     * The key is the scheduled day and start time. Live seconds are TiempoZoom.
-     * Recording seconds are TiempoVimeo. Zero is a real value, not a missing class.
-     * The same future class on both reports is listed once.
+     * The key is the scheduled day and start time. Live seconds are the tipo 1
+     * student time. Recording seconds are the tipo 2 student time. Zero is a real
+     * value, not a missing class. The same future class on both reports is listed once.
      *
      * @param array $liverows summarise() rows for tipo 1.
      * @param array $delayedrows summarise() rows for tipo 2.
@@ -280,8 +282,15 @@ class conexiones_client {
 
         $rows = [];
         foreach ($map as $session) {
-            $session['livelabel'] = self::informe_time_label((int)$session['live']);
-            $session['delayedlabel'] = self::informe_time_label((int)$session['delayed']);
+            $attended = trim((string)($session['livewatch'] ?? ''));
+            $session['livelabel'] = $attended !== ''
+                ? $attended
+                : self::informe_time_label((int)$session['live']);
+            $watched = trim((string)($session['delayedwatch'] ?? ''));
+            $session['delayedlabel'] = $watched !== ''
+                ? $watched
+                : self::informe_time_label((int)$session['delayed']);
+            unset($session['livewatch'], $session['delayedwatch']);
             $classsecs = (int)$session['classseconds'];
             $session['classlabel'] = $classsecs > 0
                 ? \report_courseradar_format_dedication($classsecs)
@@ -480,6 +489,10 @@ class conexiones_client {
                 $map[$key] = $session;
             }
             $secs = (int)($row['seconds'] ?? 0);
+            $watched = trim((string)($row['watchlabel'] ?? ''));
+            if ($watched !== '' && $secs >= (int)$map[$key][$side]) {
+                $map[$key][$side . 'watch'] = $watched;
+            }
             if ($secs > (int)$map[$key][$side]) {
                 $map[$key][$side] = $secs;
             }
@@ -494,6 +507,10 @@ class conexiones_client {
             $plansecs = (int)($row['planseconds'] ?? 0);
             if ((int)$map[$key]['planseconds'] <= 0 && $plansecs > 0) {
                 $map[$key]['planseconds'] = $plansecs;
+            }
+            // Delayed is applied second, so its GrabacionValida wins.
+            if (array_key_exists('recordingvalid', $row)) {
+                $map[$key]['recordingvalid'] = $row['recordingvalid'];
             }
             if ($map[$key]['end'] === '' && !empty($row['end'])) {
                 $map[$key]['end'] = (string)$row['end'];
@@ -517,6 +534,32 @@ class conexiones_client {
             return '0';
         }
         return \report_courseradar_format_dedication($seconds);
+    }
+
+    /**
+     * Student text for one class, copied from the informe.
+     *
+     * TiempoZoom or TiempoVimeo wins when the response still sends it.
+     * Otherwise the sentence uses PorcentajeVisionado as written. An absent
+     * field stays empty so the caller can keep its own zero.
+     *
+     * @param array $item One asistencia.
+     * @return string
+     */
+    private static function reported_watch_label(array $item): string {
+        foreach (['TiempoZoom', 'TiempoVimeo'] as $key) {
+            if (!isset($item[$key]) || is_array($item[$key])) {
+                continue;
+            }
+            $time = trim((string)$item[$key]);
+            if ($time !== '') {
+                return $time;
+            }
+        }
+        if (!isset($item['PorcentajeVisionado']) || is_array($item['PorcentajeVisionado'])) {
+            return '';
+        }
+        return trim((string)$item['PorcentajeVisionado']);
     }
 
     /**
@@ -643,11 +686,6 @@ class conexiones_client {
             $data = $data['datosInforme'];
         }
 
-        $generalseconds = 0;
-        if (isset($data['General']) && is_array($data['General'])) {
-            $generalseconds = self::extract_seconds($data['General']);
-        }
-        $rootseconds = max($generalseconds, self::extract_seconds($data));
         $list = [];
         if (!empty($data['Asistencias']) && is_array($data['Asistencias'])) {
             $list = $data['Asistencias'];
@@ -658,6 +696,7 @@ class conexiones_client {
         }
         $seconds     = 0;
         $rows        = [];
+        $general = (isset($data['General']) && is_array($data['General'])) ? $data['General'] : [];
         foreach ($list as $item) {
             if (!is_array($item)) {
                 continue;
@@ -678,7 +717,7 @@ class conexiones_client {
             $when  = self::first_string($item, ['Dia', 'Fecha', 'FechaInicio', 'FechaSesion', 'Date']);
             $end   = self::first_string($item, ['Fin', 'HoraFin', 'HoraFinZoom']);
             $sess  = self::first_string($item, ['Sesion', 'Sesión']);
-            $rows[] = [
+            $row = [
                 'title'         => $title !== '' ? $title : ($sess !== '' ? $sess : $when),
                 'when'          => $when,
                 'session'       => $sess,
@@ -686,20 +725,30 @@ class conexiones_client {
                 'end'           => $end,
                 'duration'      => $secs > 0 ? \report_courseradar_format_dedication($secs) : '',
                 'seconds'       => $secs,
+                'watchlabel'    => self::reported_watch_label($item),
                 'classseconds'  => $classsecs,
                 'classduration' => $classsecs > 0 ? \report_courseradar_format_dedication($classsecs) : '',
                 'planseconds'   => self::plan_seconds($item),
                 'future'        => !empty($item['Futura']),
             ];
+            $valid = self::optional_bool($item, 'GrabacionValida');
+            if ($valid !== null) {
+                $row['recordingvalid'] = $valid;
+            }
+            $rows[] = $row;
         }
 
-        if ($rootseconds > $seconds) {
-            $seconds = $rootseconds;
+        // The card total is the figure General already sends. The per-class sum
+        // is only a fallback when that figure is absent, because rounding each
+        // percentage up to a minute makes the sum larger than HorasZoom or
+        // HorasVimeo.
+        $explicit = self::explicit_general_seconds($general, $tipo);
+        if ($explicit !== null) {
+            $seconds = $explicit;
         }
         $out['seconds'] = $seconds;
         $out['count']   = count($rows);
         $out['rows']    = $rows;
-        $general = (isset($data['General']) && is_array($data['General'])) ? $data['General'] : [];
         if ($seconds > 0) {
             $out['label'] = \report_courseradar_format_dedication($seconds);
         } else if ($out['count'] > 0 && !self::has_explicit_hours($general)) {
@@ -1315,6 +1364,12 @@ class conexiones_client {
                 return $parsed;
             }
         }
+        // Named durations win. A percentage is the student time only when those
+        // fields are missing or zero, which is the current informe.
+        $frompercent = self::seconds_from_visionado_percent($item);
+        if ($frompercent > 0) {
+            return $frompercent;
+        }
         foreach ($item as $key => $value) {
             $k = strtolower((string)$key);
             if (is_array($value) || self::skip_duration_key($k)) {
@@ -1329,8 +1384,9 @@ class conexiones_client {
                 || strpos($k, 'duration') !== false
                 || strpos($k, 'horas') !== false
                 || strpos($k, 'vimeo') !== false;
-            // ValorClase is "1h 30'" but it is not student time. Only keys that
-            // name a duration may be parsed from the remaining fields.
+            // ValorClase is the class length. Student time from it is only the
+            // percentage handled above. Only keys that name a duration may be
+            // parsed from the remaining fields.
             if ($lookslike) {
                 $parsed = self::value_to_seconds($value, true);
                 if ($parsed > 0) {
@@ -1371,12 +1427,35 @@ class conexiones_client {
      * @return bool
      */
     private static function has_explicit_hours(array $general): bool {
-        foreach (['Horas', 'HorasZoom', 'HorasVimeo'] as $key) {
-            if (array_key_exists($key, $general) && !is_array($general[$key])) {
-                return true;
+        return self::explicit_general_seconds($general, self::TIPO_DIRECTO) !== null
+            || self::explicit_general_seconds($general, self::TIPO_DIFERIDO) !== null;
+    }
+
+    /**
+     * Seconds of the total General already states for this report type.
+     *
+     * An explicit zero is kept. Null means the response did not send the field.
+     *
+     * @param array $general General object from the connection report.
+     * @param int $tipo 1 live, 2 on-demand.
+     * @return int|null
+     */
+    private static function explicit_general_seconds(array $general, int $tipo): ?int {
+        $keys = $tipo === self::TIPO_DIFERIDO
+            ? ['HorasVimeo', 'Horas', 'HorasZoom']
+            : ['HorasZoom', 'Horas', 'HorasVimeo'];
+        $sawzero = false;
+        foreach ($keys as $key) {
+            if (!array_key_exists($key, $general) || is_array($general[$key])) {
+                continue;
             }
+            $parsed = self::value_to_seconds($general[$key], true);
+            if ($parsed > 0) {
+                return $parsed;
+            }
+            $sawzero = true;
         }
-        return false;
+        return $sawzero ? 0 : null;
     }
 
     /**
@@ -1391,6 +1470,95 @@ class conexiones_client {
         return strpos($key, 'telepresencia') !== false
             || $key === 'duracionreal'
             || $key === 'valorclase';
+    }
+
+    /**
+     * Student seconds from PorcentajeVisionado of ValorClase.
+     *
+     * 99.97% of 1h 4' is 1.2 seconds under a full minute. A value within 2 seconds
+     * of a whole minute snaps to that minute, so the label stays 1h 4m. The result
+     * never exceeds ValorClase. GrabacionValida does not change the time.
+     *
+     * @param array $item One asistencia.
+     * @return int Zero when the percentage is missing or not positive.
+     */
+    private static function seconds_from_visionado_percent(array $item): int {
+        if (!isset($item['PorcentajeVisionado']) || is_array($item['PorcentajeVisionado'])) {
+            return 0;
+        }
+        $percent = self::parse_percent_number($item['PorcentajeVisionado']);
+        if ($percent === null || $percent <= 0) {
+            return 0;
+        }
+        $plan = self::plan_seconds($item);
+        if ($plan <= 0) {
+            return 0;
+        }
+        if ($percent >= 100) {
+            return $plan;
+        }
+        $exact = $plan * ($percent / 100);
+        $nearestminute = (int)round($exact / 60) * 60;
+        if ($nearestminute > 0 && $nearestminute <= $plan && abs($exact - $nearestminute) < 2) {
+            return $nearestminute;
+        }
+        return (int)round($exact);
+    }
+
+    /**
+     * Numeric percentage, with or without a trailing % sign.
+     *
+     * @param mixed $value
+     * @return float|null
+     */
+    private static function parse_percent_number($value): ?float {
+        if (is_int($value) || is_float($value)) {
+            return (float)$value;
+        }
+        if (!is_string($value)) {
+            return null;
+        }
+        $value = trim($value);
+        if ($value === '' || $value === '-') {
+            return null;
+        }
+        if (substr($value, -1) === '%') {
+            $value = trim(substr($value, 0, -1));
+        }
+        if (!is_numeric($value)) {
+            return null;
+        }
+        return (float)$value;
+    }
+
+    /**
+     * Bool from the informe, or null when the field was not sent.
+     *
+     * A future class omits GrabacionValida. The string "false" must stay false.
+     *
+     * @param array $item
+     * @param string $key
+     * @return bool|null
+     */
+    private static function optional_bool(array $item, string $key): ?bool {
+        if (!array_key_exists($key, $item) || is_array($item[$key])) {
+            return null;
+        }
+        $value = $item[$key];
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_int($value) || is_float($value)) {
+            return (int)$value !== 0;
+        }
+        $text = strtolower(trim((string)$value));
+        if ($text === '1' || $text === 'true') {
+            return true;
+        }
+        if ($text === '0' || $text === 'false') {
+            return false;
+        }
+        return null;
     }
 
     /**

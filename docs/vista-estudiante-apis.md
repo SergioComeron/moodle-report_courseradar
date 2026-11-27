@@ -41,7 +41,7 @@ un fallo de conexión prueba la siguiente URL base.
 
 La tarjeta de directo pide el tipo 1. La de grabación pide el tipo 2.
 El detalle vuelve a pedir los dos. Cada tipo se guarda 15 minutos en la
-caché MUC `conexiones`, con clave `{courseid}_{userid}_{tipo}_v12`.
+caché MUC `conexiones`, con clave `{courseid}_{userid}_{tipo}_v15`.
 `refresh=1` salta esa caché. El detalle no la salta.
 
 ## Respuesta del informe
@@ -49,12 +49,71 @@ caché MUC `conexiones`, con clave `{courseid}_{userid}_{tipo}_v12`.
 El PHP acepta el objeto suelto o envuelto. Si existe `datosInforme`,
 trabaja dentro de él. `correcto` no se lee.
 
-Hay dos formas vivas. El parser usa la primera clave de tiempo que valga
-más de cero, así que las dos conviven.
+Hay tres formas vivas. El parser usa la primera que encaje, así que conviven.
 
 ### Forma actual
 
-Tipo 1:
+El tiempo del alumno ya no llega como duración. Cada asistencia trae
+`PorcentajeVisionado` sobre `ValorClase`. No vienen `DuracionReal`,
+`TiempoZoom` ni `TiempoVimeo`. `Sesion` puede faltar. Una clase futura no
+trae `PorcentajeVisionado` ni `GrabacionValida`.
+
+El ejemplo es el tipo 2. El tipo 1 usa el mismo esqueleto: en `General`
+llegan `HorasZoom` y `PorcentajeDirecto`, y `PorcentajeVisionado` es la
+asistencia en directo de esa llamada.
+
+```json
+{
+  "correcto": true,
+  "datosInforme": {
+    "General": {
+      "Tipo": 2,
+      "HorasTelepresencia": "33h 36'",
+      "HorasVimeo": "4h 7'",
+      "PorcentajeDiferido": "12.29%"
+    },
+    "Asistencias": [
+      {
+        "Dia": "30/09/2026",
+        "Sesion": "1",
+        "Inicio": "16:30",
+        "Fin": "18:00",
+        "ValorClase": "1h 4'",
+        "PorcentajeVisionado": "99.97%",
+        "GrabacionValida": true,
+        "Futura": false
+      },
+      {
+        "Dia": "01/10/2026",
+        "Inicio": "12:00",
+        "Fin": "13:30",
+        "ValorClase": "1h 13'",
+        "PorcentajeVisionado": "0%",
+        "GrabacionValida": true,
+        "Futura": false
+      },
+      {
+        "Dia": "25/11/2026",
+        "Inicio": "16:30",
+        "Fin": "18:00",
+        "ValorClase": "1h 30'",
+        "Futura": true
+      }
+    ],
+    "Conexiones": []
+  }
+}
+```
+
+`HorasVimeo` (4 h 7 min) es la suma de `ValorClase` por `PorcentajeVisionado`.
+Un 0 % es un cero real. `GrabacionValida: false` no anula ese porcentaje:
+el detalle avisa de que la grabación no es válida. `Profesor`, `Curso`,
+`Alumno` y `DNI` no se pintan.
+
+### Forma con tiempos
+
+Sigue apareciendo. Tipo 1 trae `TiempoZoom`. Tipo 2 trae `TiempoVimeo`.
+`DuracionReal` es lo que duró la clase y `ValorClase` lo programado.
 
 ```json
 {
@@ -93,7 +152,7 @@ Tipo 1:
 
 Tipo 2: el mismo esqueleto. En `General` llegan `HorasVimeo` y
 `PorcentajeDiferido`. En cada asistencia, el tiempo del alumno es
-`TiempoVimeo`. `DuracionReal`, `ValorClase` y `Futura` vienen en los dos tipos.
+`TiempoVimeo`. Si ese tiempo es mayor que cero, gana a `PorcentajeVisionado`.
 
 ### Forma anterior
 
@@ -142,22 +201,26 @@ real: la tarjeta se queda en `0` y no se sustituye por el número de filas.
 | `General.PorcentajeDiferido` | Porcentaje de esa tarjeta |
 | `General.HorasTelepresencia` | No se muestra. Es el tiempo planificado del aula |
 | `General.Duracion` | No se muestra. Suele llegar a `0` |
-| `Asistencias[].TiempoZoom` | «Has asistido … en directo» de esa clase |
-| `Asistencias[].TiempoVimeo` | «Has visto … en diferido» de esa clase |
+| `Asistencias[].PorcentajeVisionado` | Tiempo del alumno cuando no hay una duración con valor. Es un porcentaje de `ValorClase` |
+| `Asistencias[].TiempoZoom` | «Has asistido … en directo» de esa clase, si viene y es mayor que cero |
+| `Asistencias[].TiempoVimeo` | «Has visto … en diferido» de esa clase, si viene y es mayor que cero |
 | `Asistencias[].TiempoTotal` | Tiempo del alumno solo si no hay `TiempoZoom` ni `TiempoVimeo` con valor |
-| `Asistencias[].DuracionReal` | «Duración total» de la clase ya realizada |
-| `Asistencias[].ValorClase` | «Duración total» cuando no hay `DuracionReal` (clase futura) |
+| `Asistencias[].DuracionReal` | «Duración total» de la clase ya realizada. La forma actual no lo envía |
+| `Asistencias[].ValorClase` | «Duración total» cuando no hay `DuracionReal`. También es el 100 % de la barra |
+| `Asistencias[].GrabacionValida` | `false` muestra «Grabación no válida». No cambia el tiempo |
 | `Asistencias[].Futura` | `true` pasa la fila a «Sesiones por realizar» y muestra «Próximamente» |
 | `Asistencias[].Dia` | Fecha de la fila (`30/09/2026`) |
 | `Asistencias[].Inicio` / `Fin` | Hora de inicio en la misma línea (`a las 19:00`). `Fin` se guarda y no se pinta |
 | `Asistencias[].Sesion` | Título interno. La vista de alumno no lo pinta |
 | `Conexiones` | No se usa cuando `Asistencias` trae filas |
 
-Orden en el que se busca el tiempo del alumno, y se queda el primero que
-supere cero: `TiempoZoom`, `TiempoTotal`, `TiempoVimeo`, `TiempoParcial`,
-`HorasZoom`, `Horas`, `HorasVimeo`, `Duracion`. `DuracionReal`,
-`ValorClase` y `HorasTelepresencia` quedan fuera de esa lista. `Inicio` y
-`Fin` son relojes, no duraciones.
+Orden del tiempo del alumno: el primer campo de duración que supere cero
+(`TiempoZoom`, `TiempoTotal`, `TiempoVimeo`, `TiempoParcial`, `HorasZoom`,
+`Horas`, `HorasVimeo`, `Duracion`). Si ninguno viene, `PorcentajeVisionado`
+por `ValorClase`, con tope en `ValorClase`. Un valor a menos de 2 segundos
+de un minuto entero se redondea a ese minuto, para que un 99,97 % de 1 h 4 min
+se lea como 1 h 4 min. `DuracionReal`, `ValorClase` y `HorasTelepresencia`
+no son tiempo del alumno por sí solos. `Inicio` y `Fin` son relojes.
 
 El total de la tarjeta es el mayor entre `General` y la suma de las
 asistencias. Si las filas suman más, gana esa suma.
@@ -248,8 +311,9 @@ sale una vez. Si un tipo dice `Futura` y el otro no, se queda como realizada.
 | --- | --- | --- |
 | `when` + `start` | `30/09/2026 a las 16:30` | `Dia` e `Inicio` |
 | `classlabel` | Duración total | `DuracionReal`, o `ValorClase` si no hay duración real. Si los dos tipos traen una, se queda la primera que no sea cero (el tipo 1 va antes) |
-| `livelabel` / `live` | Has asistido … en directo. `live` es el numerador de la barra azul | `TiempoZoom` del tipo 1. Cero se escribe `0` |
-| `delayedlabel` / `delayed` | Has visto … en diferido. `delayed` es el numerador de la barra verde | `TiempoVimeo` del tipo 2 |
+| `livelabel` / `live` | Has asistido … en directo. `live` es el numerador de la barra azul | `TiempoZoom` tal cual, o `PorcentajeVisionado` tal cual. Si no viene ninguno, `0` |
+| `delayedlabel` / `delayed` | Has visto … en diferido. `delayed` es el numerador de la barra verde | `TiempoVimeo` tal cual, o `PorcentajeVisionado` tal cual. Si no viene ninguno, `0` |
+| `recordingvalid` | «Grabación no válida» cuando es `false` | `GrabacionValida`. Si los dos tipos lo traen, se queda el del tipo 2 |
 | `future` | Bloque «Sesiones por realizar» y la pastilla «Próximamente» | `Futura` |
 | `classseconds` | No se escribe. Es la duración real, la misma que `classlabel` | `DuracionReal`, o `ValorClase` si la clase no se ha impartido |
 | `planseconds` | No se escribe. Es el 100 % de las dos barras | `ValorClase`. Si no viene, la barra usa `classseconds` |
