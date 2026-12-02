@@ -918,7 +918,8 @@ final class lib_test extends \advanced_testcase {
         $this->assertSame('59m', $live['rows'][0]['duration']);
         $this->assertSame('1h 3m', $live['rows'][0]['classduration']);
         $this->assertSame(63 * 60, $live['rows'][0]['classseconds']);
-        $this->assertSame(59 * 60 + 50, $live['seconds']);
+        // The card total is General Horas, which is already rounded to the minute.
+        $this->assertSame(59 * 60, $live['seconds']);
 
         $delayed = \report_courseradar\conexiones_client::summarise([
             'datosInforme' => [
@@ -1429,7 +1430,8 @@ final class lib_test extends \advanced_testcase {
         $this->assertSame('50%', $bywhen['30/09/2026 16:30']['livelabel']);
         $this->assertSame(64 * 60, $bywhen['30/09/2026 16:30']['delayed']);
         $this->assertSame('99.97%', $bywhen['30/09/2026 16:30']['delayedlabel']);
-        $this->assertSame('1h 4m', $bywhen['30/09/2026 16:30']['classlabel']);
+        // The live report is applied first, so its ValorClase stays as the class length.
+        $this->assertSame('1h 30m', $bywhen['30/09/2026 16:30']['classlabel']);
         $this->assertFalse($bywhen['30/09/2026 16:30']['recordingvalid']);
         $this->assertTrue($bywhen['25/11/2026 16:30']['future']);
         $this->assertSame('0', $bywhen['25/11/2026 16:30']['livelabel']);
