@@ -36,6 +36,15 @@ class conexiones_client {
     /** Deferred Vimeo views. */
     public const TIPO_DIFERIDO = 2;
 
+    /** Teacher report: totals and per-class rows in one response. */
+    public const PATH_INFORME = '/Informes/GetInformeConexionesAlumno';
+
+    /** Student cards. Tipo 1 is live, tipo 2 is deferred. */
+    public const PATH_GENERAL = '/Informes/GetInformeConexionesAlumnoGeneral';
+
+    /** Student session detail. Tipo 1 is live, tipo 2 is deferred. */
+    public const PATH_DETALLE = '/Informes/GetInformeConexionesAlumnoDetalle';
+
     /**
      * Whether the API can be called (own settings or Zoom UDIMA credentials).
      *
@@ -71,15 +80,40 @@ class conexiones_client {
     }
 
     /**
+     * Card totals for the student view.
+     *
+     * Tipo 1 and tipo 2 each call GetInformeConexionesAlumnoGeneral.
+     * That response has General and no class list.
+     *
+     * @param \stdClass $course Course record.
+     * @param \stdClass $user User record (needs username / idnumber).
+     * @param bool $force Skip the short-lived MUC cache.
+     * @return array{live: array, delayed: array}
+     */
+    public static function fetch_cards(\stdClass $course, \stdClass $user, bool $force = false): array {
+        return [
+            'live'    => self::fetch_tipo($course, $user, self::TIPO_DIRECTO, $force, self::PATH_GENERAL),
+            'delayed' => self::fetch_tipo($course, $user, self::TIPO_DIFERIDO, $force, self::PATH_GENERAL),
+        ];
+    }
+
+    /**
      * Fetch one report type, cached in MUC for 15 minutes.
      *
      * @param \stdClass $course Course record.
      * @param \stdClass $user User record.
      * @param int $tipo 1 or 2.
      * @param bool $force Skip the short-lived MUC cache.
+     * @param string $path Informe path. The teacher tab uses the combined report.
      * @return array Summarised payload.
      */
-    public static function fetch_tipo(\stdClass $course, \stdClass $user, int $tipo, bool $force = false): array {
+    public static function fetch_tipo(
+        \stdClass $course,
+        \stdClass $user,
+        int $tipo,
+        bool $force = false,
+        string $path = self::PATH_INFORME
+    ): array {
         $empty = [
             'ok'      => false,
             'label'   => '-',
@@ -98,7 +132,13 @@ class conexiones_client {
         }
 
         $cache    = \cache::make('report_courseradar', 'conexiones');
-        $cachekey = $course->id . '_' . $user->id . '_' . $tipo . '_v15';
+        $cachetag = '_v15';
+        if ($path === self::PATH_GENERAL) {
+            $cachetag = '_general_v1';
+        } else if ($path === self::PATH_DETALLE) {
+            $cachetag = '_detalle_v1';
+        }
+        $cachekey = $course->id . '_' . $user->id . '_' . $tipo . $cachetag;
         if (!$force) {
             $cached = $cache->get($cachekey);
             if (is_array($cached) && isset($cached['ok'])) {
@@ -123,12 +163,12 @@ class conexiones_client {
         ];
 
         try {
-            $result = self::post('/Informes/GetInformeConexionesAlumno', $body);
+            $result = self::post($path, $body);
         } catch (\Throwable $e) {
             $empty['error'] = $e->getMessage();
             $empty['request'] = [
                 'method' => 'POST',
-                'path'   => '/Informes/GetInformeConexionesAlumno',
+                'path'   => $path,
                 'body'   => $body,
             ];
             return $empty;
@@ -137,7 +177,7 @@ class conexiones_client {
         $request = [
             'method'    => 'POST',
             'url'       => $result['url'] ?? '',
-            'path'      => '/Informes/GetInformeConexionesAlumno',
+            'path'      => $path,
             'body'      => $body,
             'http_code' => $result['http_code'] ?? 0,
             'raw'       => $result['raw'] ?? '',
@@ -222,12 +262,11 @@ class conexiones_client {
     /**
      * One row per class, with live time and recording time side by side.
      *
-     * Both sides come from GetInformeConexionesAlumno. Each sentence shows the
-     * text the informe sent: TiempoZoom or TiempoVimeo when present, otherwise
-     * PorcentajeVisionado. The bar still uses ValorClase times that percentage
-     * when the time field is absent. DuracionReal is the class length when present.
-     * ValorClase fills that length and is the 100 % of the bar. A past class with
-     * no time is kept. The visionado endpoints are not called.
+     * Both sides come from GetInformeConexionesAlumnoDetalle. Tipo 1 is the live
+     * percentage and tipo 2 is the deferred percentage. Each sentence shows
+     * PorcentajeVisionado. The bar uses ValorClase times that percentage.
+     * ValorClase is the 100 % of the bar. A past class with no percentage is kept.
+     * The card endpoints are not called.
      *
      * @param \stdClass $course Course record.
      * @param \stdClass $user User record (needs username / idnumber).
@@ -244,8 +283,8 @@ class conexiones_client {
             return $empty;
         }
 
-        $liveinforme = self::fetch_tipo($course, $user, self::TIPO_DIRECTO);
-        $delayedinforme = self::fetch_tipo($course, $user, self::TIPO_DIFERIDO);
+        $liveinforme = self::fetch_tipo($course, $user, self::TIPO_DIRECTO, false, self::PATH_DETALLE);
+        $delayedinforme = self::fetch_tipo($course, $user, self::TIPO_DIFERIDO, false, self::PATH_DETALLE);
         $liveok = !empty($liveinforme['ok']);
         $delayedok = !empty($delayedinforme['ok']);
         if (!$liveok && !$delayedok) {

@@ -157,27 +157,6 @@
   </div>
   {{#showconexiones}}
     <p class="small text-muted mb-2">{{#str}}conexionesviewdelay, report_courseradar{{/str}}</p>
-    <div class="card cr-card mb-4" id="cr-sessions">
-      <div class="card-body">
-        <p class="small text-muted mb-2">{{#str}}conexionesdetailintro, report_courseradar{{/str}}</p>
-        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
-          <h5 class="mb-0 fw-bold">{{#str}}visionadosessions, report_courseradar{{/str}}</h5>
-          <button type="button" class="btn btn-sm btn-outline-secondary" id="cr-sessions-detail"
-                  aria-expanded="false" aria-controls="cr-sessions-panel">
-            {{#str}}details, report_courseradar{{/str}}
-          </button>
-        </div>
-        <div id="cr-sessions-panel" class="d-none mt-3">
-          <div class="d-flex flex-wrap justify-content-end align-items-center gap-2 mb-2">
-            <div class="cr-session-legend small">
-              <span><i class="cr-swatch cr-swatch-live" aria-hidden="true"></i> {{#str}}visionadolive, report_courseradar{{/str}}</span>
-              <span><i class="cr-swatch cr-swatch-rec" aria-hidden="true"></i> {{#str}}visionadorecording, report_courseradar{{/str}}</span>
-            </div>
-          </div>
-          <div id="cr-sessions-body"></div>
-        </div>
-      </div>
-    </div>
   {{/showconexiones}}
   {{/haskpis}}
 
@@ -420,8 +399,6 @@ document.addEventListener('DOMContentLoaded', function() {
         .catch(function() { /* KPIs already shown. */ });
 
     {{#showconexiones}}
-    var sessionRows = {{{conexionsessionsjson}}};
-    var renderOpenSessions = function() {};
     var paintConexStat = function(el) {
         if (!el || el.dataset.pctonly === '1') {
             return;
@@ -434,6 +411,8 @@ document.addEventListener('DOMContentLoaded', function() {
         el.dataset.pctonly = '1';
         el.textContent = match[1];
     };
+    paintConexStat(document.getElementById('cr-stu-live'));
+    paintConexStat(document.getElementById('cr-stu-delayed'));
     {{/showconexiones}}
 
     {{#conexstale}}
@@ -456,188 +435,9 @@ document.addEventListener('DOMContentLoaded', function() {
                     paintConexStat(delayed);
                 }
             }
-            if (Array.isArray(data.sessions)) {
-                sessionRows = data.sessions;
-                renderOpenSessions();
-            }
         })
         .catch(function() { /* Keep cached placeholders. */ });
     {{/conexstale}}
-
-    {{#showconexiones}}
-    var sessionBody = document.getElementById('cr-sessions-body');
-    var sessionBtn = document.getElementById('cr-sessions-detail');
-    var sessionPanel = document.getElementById('cr-sessions-panel');
-    var visionadoEmpty = {{#quote}}{{#str}}conexionesnodetail, report_courseradar{{/str}}{{/quote}};
-    var visionadoError = {{#quote}}{{#str}}conexioneserror, report_courseradar{{/str}}{{/quote}};
-    var visionadoAt = {{#quote}}{{#str}}visionadoat, report_courseradar{{/str}}{{/quote}};
-    var visionadoTotal = {{#quote}}{{#str}}visionadototal, report_courseradar{{/str}}{{/quote}};
-    var visionadoCounts = {{#quote}}{{#str}}visionadocounts, report_courseradar{{/str}}{{/quote}};
-    var visionadoAttended = {{#quote}}{{#str}}visionadoattended, report_courseradar{{/str}}{{/quote}};
-    var visionadoWatched = {{#quote}}{{#str}}visionadowatched, report_courseradar{{/str}}{{/quote}};
-    var visionadoDeferred = {{#quote}}{{#str}}visionadodeferred, report_courseradar{{/str}}{{/quote}};
-    var visionadoLiveWhen = {{#quote}}{{#str}}visionadolivewhen, report_courseradar{{/str}}{{/quote}};
-    var visionadoHeld = {{#quote}}{{#str}}visionadoheld, report_courseradar{{/str}}{{/quote}};
-    var visionadoUpcoming = {{#quote}}{{#str}}visionadoupcoming, report_courseradar{{/str}}{{/quote}};
-    var visionadoSoon = {{#quote}}{{#str}}visionadosoon, report_courseradar{{/str}}{{/quote}};
-    var visionadoRecordingInvalid = {{#quote}}{{#str}}visionadorecordinginvalid, report_courseradar{{/str}}{{/quote}};
-    var escSession = function(value) {
-        return String(value == null ? '' : value).replace(/[&<>"']/g, function(ch) {
-            return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch];
-        });
-    };
-    var formatClock = function(seconds) {
-        var total = Math.floor(Number(seconds) || 0);
-        if (total <= 0) {
-            return '';
-        }
-        var hours = Math.floor(total / 3600);
-        var mins = Math.floor((total % 3600) / 60);
-        if (hours > 0) {
-            return mins > 0 ? hours + 'h ' + mins + 'm' : hours + 'h';
-        }
-        if (mins > 0) {
-            return mins + 'm';
-        }
-        return '< 1m';
-    };
-    var columnHeight = function(seconds, scale) {
-        if (!(scale > 0) || !(seconds > 0)) {
-            return 0;
-        }
-        return Math.max(1, Math.min(100, Math.round(100 * seconds / scale)));
-    };
-    var sessionBar = function(fillClass, width) {
-        var col = width > 0
-            ? '<div class="cr-session-col ' + fillClass + '" style="width:' + width + '%"></div>'
-            : '';
-        return '<div class="cr-session-colwell">' + col + '</div>';
-    };
-    var sessionLabel = function(nameClass, text) {
-        return '<span class="cr-session-time ' + nameClass + '">' + text + '</span>';
-    };
-    var renderSessionRows = function(rows, upcoming) {
-        var html = '';
-        rows.forEach(function(row) {
-            var when = escSession(row.when || '');
-            if (row.start) {
-                when += ' ' + escSession(visionadoAt) + ' ' + escSession(row.start);
-            }
-            var liveSeconds = Number(row.live) || 0;
-            var delayedSeconds = Number(row.delayed) || 0;
-            var liveLabel = escSession(row.livelabel || '—');
-            var delayedLabel = escSession(row.delayedlabel || '—');
-            var classSeconds = Number(row.planseconds) || Number(row.classseconds) || 0;
-            var solo = !row.start && classSeconds <= 0;
-            if (solo) {
-                classSeconds = Math.max(liveSeconds, delayedSeconds);
-            }
-            var showLive = !solo || liveSeconds > 0;
-            var showDelayed = !solo || delayedSeconds > 0;
-            var planSeconds = Number(row.planseconds) || 0;
-            var realSeconds = Number(row.classseconds) || 0;
-            var counted = '';
-            if (!upcoming && planSeconds > 0 && realSeconds > planSeconds) {
-                counted = escSession(visionadoCounts) + ' ' + escSession(formatClock(planSeconds));
-            }
-            html += '<div class="cr-session' + (upcoming ? ' cr-session-upcoming' : '') + '"><div class="cr-session-main"><div class="cr-session-when"><div class="fw-semibold">'
-                + when + '</div>';
-            if (row.classlabel) {
-                html += '<div class="text-muted cr-session-clock"><span class="cr-session-kind">'
-                    + escSession(visionadoTotal) + '</span> ' + escSession(row.classlabel) + '</div>';
-            }
-            if (row.recordingvalid === false && !upcoming) {
-                html += '<div class="text-muted cr-session-clock">'
-                    + escSession(visionadoRecordingInvalid) + '</div>';
-            }
-            html += '</div><div class="cr-session-cols">';
-            if (showLive) {
-                html += '<div class="cr-session-metric">';
-                html += sessionBar('cr-session-live', columnHeight(liveSeconds, classSeconds));
-                html += sessionLabel(
-                    'cr-session-live-name',
-                    escSession(visionadoAttended) + ' ' + liveLabel + ' ' + escSession(visionadoLiveWhen)
-                );
-                html += '</div>';
-            }
-            if (showDelayed) {
-                html += '<div class="cr-session-metric">';
-                html += sessionBar('cr-session-rec', columnHeight(delayedSeconds, classSeconds));
-                html += sessionLabel(
-                    'cr-session-rec-name',
-                    escSession(visionadoWatched) + ' ' + delayedLabel + ' ' + escSession(visionadoDeferred)
-                );
-                html += '</div>';
-            }
-            html += '</div>';
-            if (upcoming) {
-                html += '<span class="cr-session-pill">' + escSession(visionadoSoon) + '</span>';
-            }
-            html += '</div>';
-            if (counted) {
-                html += '<div class="small text-muted cr-session-counts">' + counted + '</div>';
-            }
-            html += '</div>';
-        });
-        return html;
-    };
-    var renderSessions = function(data) {
-        var rows = (data && Array.isArray(data.rows)) ? data.rows : [];
-        if (!data || data.ok === false) {
-            return '<p class="small text-danger mb-0">' + escSession(visionadoError) + '</p>';
-        }
-        if (!rows.length) {
-            return '<p class="small text-muted mb-0">' + escSession(visionadoEmpty) + '</p>';
-        }
-        var held = [];
-        var upcoming = [];
-        rows.forEach(function(row) {
-            if (row.future) {
-                upcoming.push(row);
-            } else {
-                held.push(row);
-            }
-        });
-        var html = '';
-        if (held.length) {
-            html += '<h6 class="fw-semibold mb-0">' + escSession(visionadoHeld) + '</h6>';
-            html += renderSessionRows(held, false);
-        }
-        if (upcoming.length) {
-            html += '<h6 class="fw-semibold mb-0' + (held.length ? ' mt-4' : '') + '">'
-                + escSession(visionadoUpcoming) + '</h6>';
-            html += renderSessionRows(upcoming, true);
-        }
-        return html;
-    };
-    var showStoredSessions = function() {
-        if (!sessionBody) {
-            return;
-        }
-        sessionBody.innerHTML = renderSessions({ok: true, rows: sessionRows});
-    };
-    renderOpenSessions = function() {
-        if (!sessionPanel || sessionPanel.classList.contains('d-none')) {
-            return;
-        }
-        showStoredSessions();
-    };
-    paintConexStat(document.getElementById('cr-stu-live'));
-    paintConexStat(document.getElementById('cr-stu-delayed'));
-    if (sessionBtn && sessionPanel) {
-        sessionBtn.addEventListener('click', function() {
-            var open = sessionBtn.getAttribute('aria-expanded') === 'true';
-            if (open) {
-                sessionPanel.classList.add('d-none');
-                sessionBtn.setAttribute('aria-expanded', 'false');
-                return;
-            }
-            sessionPanel.classList.remove('d-none');
-            sessionBtn.setAttribute('aria-expanded', 'true');
-            showStoredSessions();
-        });
-    }
-    {{/showconexiones}}
 });
 </script>
 

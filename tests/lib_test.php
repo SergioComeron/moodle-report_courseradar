@@ -1307,6 +1307,62 @@ final class lib_test extends \advanced_testcase {
     }
 
     /**
+     * Student cards read General only. The session list reads Detalle only.
+     */
+    public function test_conexiones_general_and_detalle_are_separate_payloads(): void {
+        $cards = \report_courseradar\conexiones_client::summarise([
+            'datosInforme' => [
+                'General' => [
+                    'Tipo' => 1,
+                    'HorasTelepresencia' => "18h 52'",
+                    'HorasZoom' => "9h 8'",
+                    'PorcentajeDirecto' => '49%',
+                ],
+            ],
+        ], \report_courseradar\conexiones_client::TIPO_DIRECTO);
+        $this->assertSame('9h 8m · 49%', $cards['label']);
+        $this->assertSame(9 * 3600 + 8 * 60, $cards['seconds']);
+        $this->assertSame([], $cards['rows']);
+
+        $deferred = \report_courseradar\conexiones_client::summarise([
+            'datosInforme' => [
+                'General' => [
+                    'Tipo' => 2,
+                    'HorasTelepresencia' => "18h 52'",
+                    'HorasVimeo' => "9h 9'",
+                    'PorcentajeDiferido' => '49%',
+                ],
+            ],
+        ], \report_courseradar\conexiones_client::TIPO_DIFERIDO);
+        $this->assertSame('9h 9m · 49%', $deferred['label']);
+        $this->assertSame([], $deferred['rows']);
+
+        $detail = \report_courseradar\conexiones_client::summarise([
+            'datosInforme' => [
+                'Asistencias' => [[
+                    'Dia' => '30/09/2026',
+                    'Sesion' => '1',
+                    'Inicio' => '18:00',
+                    'Fin' => '19:30',
+                    'ValorClase' => "1h 30'",
+                    'PorcentajeVisionado' => '34%',
+                    'GrabacionValida' => true,
+                    'Futura' => false,
+                ]],
+                'Conexiones' => [[
+                    'Dia' => '30/09/2026',
+                    'TiempoZoom' => "1h 55'",
+                ]],
+            ],
+        ], \report_courseradar\conexiones_client::TIPO_DIFERIDO);
+        $this->assertCount(1, $detail['rows']);
+        $this->assertSame(1836, $detail['rows'][0]['seconds']);
+        $this->assertSame('18:00', $detail['rows'][0]['start']);
+        $this->assertTrue($detail['rows'][0]['recordingvalid']);
+        $this->assertSame('30m', $detail['label']);
+    }
+
+    /**
      * A named duration still wins. A percentage above 100% stays inside ValorClase.
      * The tipo 2 flag wins when both reports send GrabacionValida.
      */

@@ -53,8 +53,8 @@ $refresh = optional_param('refresh', 0, PARAM_BOOL);
 
 header('Content-Type: application/json; charset=utf-8');
 
-// Per-class detail for the student session list. Totals stay on the stored report.
-// Without tipo, both informe types are joined by class. Tipo still loads one visionado call.
+// Student session detail. Without tipo, both Detalle calls are joined by class.
+// Tipo still loads one visionado call.
 $visionado = optional_param('visionado', 0, PARAM_BOOL);
 if ($visionado) {
     $tipo = optional_param('tipo', 0, PARAM_INT);
@@ -69,9 +69,11 @@ if ($visionado) {
 
 $store = \report_courseradar\conexiones_store::class;
 $row   = $store::get($courseid, $userid);
+// Cards, for the student and the teacher table, use General.
+$cards = optional_param('cards', 0, PARAM_BOOL);
 if (!$refresh && $store::is_fresh($row)) {
     echo json_encode($store::export($row), JSON_UNESCAPED_UNICODE);
     exit;
 }
 
-echo json_encode($store::refresh_user($course, $user), JSON_UNESCAPED_UNICODE);
+echo json_encode($store::refresh_user($course, $user, (bool)$cards), JSON_UNESCAPED_UNICODE);

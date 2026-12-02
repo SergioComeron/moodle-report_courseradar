@@ -6,9 +6,11 @@ y el gráfico salen del log de Moodle.
 
 | Cuándo | Petición del navegador | Origen de los datos |
 | --- | --- | --- |
-| Al cargar, si las tarjetas están caducadas | `GET conexiones.php?id&userid&refresh=1&sesskey` | `POST /Informes/GetInformeConexionesAlumno`, tipo 1 y tipo 2 |
-| Al abrir «Detalle» | `GET conexiones.php?id&userid&visionado=1&sesskey` | Las mismas dos llamadas. El parámetro se llama `visionado`, pero sin `tipo` el PHP usa `fetch_sessions()` |
+| Al cargar, si las tarjetas están caducadas | `GET conexiones.php?id&userid&refresh=1&sesskey` | `POST /Informes/GetInformeConexionesAlumno`, tipo 1 y tipo 2. La tarjeta muestra solo el porcentaje |
 | Al cargar la comparación y el gráfico | `GET student_extras.php?id&sesskey` | `logstore_standard_log` y finalización de Moodle |
+
+La vista de estudiante y la tabla del profesor piden solo ese informe.
+Ninguna de las dos muestra el detalle de sesiones.
 
 `GetVisionadoDirectoAlumno` y `GetVisionadoDiferidoAlumno` no se llaman en
 esta vista. Siguen en `conexiones_client::fetch_visionado()` por si
@@ -39,10 +41,11 @@ un fallo de conexión prueba la siguiente URL base.
 | `Rol` | Siempre `alumno` |
 | `AulaMoodle` | `course.idnumber`. Si está vacío, `course.shortname` |
 
-La tarjeta de directo pide el tipo 1. La de grabación pide el tipo 2.
-El detalle vuelve a pedir los dos. Cada tipo se guarda 15 minutos en la
-caché MUC `conexiones`, con clave `{courseid}_{userid}_{tipo}_v15`.
-`refresh=1` salta esa caché. El detalle no la salta.
+La tarjeta de directo pide el tipo 1. La de grabación pide el tipo 2. Cada
+tipo se guarda 15 minutos en la caché MUC `conexiones`, con clave
+`{courseid}_{userid}_{tipo}_v15`. `refresh=1` salta esa caché. La tarjeta
+enseña solo el porcentaje que viene en `PorcentajeDirecto` o
+`PorcentajeDiferido`.
 
 ## Respuesta del informe
 
