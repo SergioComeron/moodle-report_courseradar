@@ -235,8 +235,10 @@ if ($isstudentview) {
         $export = \report_courseradar\conexiones_store::export($stored);
         $conexioneslive    = $export['live'];
         $conexionesdelayed = $export['delayed'];
-        $conexionsessionsjson = json_encode($export['sessions'] ?? [],
-            JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+        $conexionsessionsjson = json_encode(
+            $export['sessions'] ?? [],
+            JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
+        );
     }
 
     // Pending resources: visible to me, not yet visited, with a viewable URL.
