@@ -15,7 +15,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * JSON endpoint: Zoom/Vimeo connection report for one student.
+ * JSON endpoint: live and recording attendance for one student (GetInformeAsistenciaAlumno).
  *
  * @package    report_courseradar
  * @copyright  2025 Sergio Comerón <sergiocomeron@icloud.com>
@@ -53,27 +53,24 @@ $refresh = optional_param('refresh', 0, PARAM_BOOL);
 
 header('Content-Type: application/json; charset=utf-8');
 
-// Student session detail. Without tipo, both Detalle calls are joined by class.
-// Tipo still loads one visionado call.
+// Per-class session detail for the student view and the teacher's student detail.
+// One call to GetInformeAsistenciaAlumno without Tipo gives live and recordings, joined by
+// class. It is the same response the card refresh caches, so this does not repeat the call
+// inside the 15 min.
 $visionado = optional_param('visionado', 0, PARAM_BOOL);
 if ($visionado) {
-    $tipo = optional_param('tipo', 0, PARAM_INT);
-    if ($tipo === 0) {
-        $summary = \report_courseradar\conexiones_client::fetch_sessions($course, $user);
-    } else {
-        $summary = \report_courseradar\conexiones_client::fetch_visionado($course, $user, $tipo);
-    }
-    echo json_encode($summary, JSON_UNESCAPED_UNICODE);
+    echo json_encode(
+        \report_courseradar\conexiones_client::fetch_sessions($course, $user),
+        JSON_UNESCAPED_UNICODE
+    );
     exit;
 }
 
 $store = \report_courseradar\conexiones_store::class;
 $row   = $store::get($courseid, $userid);
-// Cards, for the student and the teacher table, use General.
-$cards = optional_param('cards', 0, PARAM_BOOL);
 if (!$refresh && $store::is_fresh($row)) {
     echo json_encode($store::export($row), JSON_UNESCAPED_UNICODE);
     exit;
 }
 
-echo json_encode($store::refresh_user($course, $user, (bool)$cards), JSON_UNESCAPED_UNICODE);
+echo json_encode($store::refresh_user($course, $user), JSON_UNESCAPED_UNICODE);

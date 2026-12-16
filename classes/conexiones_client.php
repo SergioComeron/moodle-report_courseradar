@@ -36,7 +36,10 @@ class conexiones_client {
     /** Deferred Vimeo views. */
     public const TIPO_DIFERIDO = 2;
 
-    /** Teacher report: totals and per-class rows in one response. */
+    /**
+     * Old connection report. No view calls it any more: the live and recording
+     * cards and the class detail all use PATH_ASISTENCIA.
+     */
     public const PATH_INFORME = '/Informes/GetInformeConexionesAlumno';
 
     /** Student cards. Tipo 1 is live, tipo 2 is deferred. */
@@ -44,6 +47,9 @@ class conexiones_client {
 
     /** Student session detail. Tipo 1 is live, tipo 2 is deferred. */
     public const PATH_DETALLE = '/Informes/GetInformeConexionesAlumnoDetalle';
+
+    /** Attendance report, called without Tipo: live sessions and recordings together. */
+    public const PATH_ASISTENCIA = '/Informes/GetInformeAsistenciaAlumno';
 
     /**
      * Whether the API can be called (own settings or Zoom UDIMA credentials).
@@ -65,7 +71,10 @@ class conexiones_client {
     }
 
     /**
-     * Fetch both connection types for one student in a course.
+     * Fetch live and recording attendance for one student in a course.
+     *
+     * One call to GetInformeAsistenciaAlumno without Tipo returns live sessions
+     * and recordings together. Both sides are built from that single response.
      *
      * @param \stdClass $course Course record.
      * @param \stdClass $user User record (needs username / idnumber).
@@ -73,17 +82,15 @@ class conexiones_client {
      * @return array{live: array, delayed: array}
      */
     public static function fetch_user(\stdClass $course, \stdClass $user, bool $force = false): array {
-        return [
-            'live'    => self::fetch_tipo($course, $user, self::TIPO_DIRECTO, $force),
-            'delayed' => self::fetch_tipo($course, $user, self::TIPO_DIFERIDO, $force),
-        ];
+        $both = self::fetch_asistencia($course, $user, $force);
+        return ['live' => $both['live'], 'delayed' => $both['delayed']];
     }
 
     /**
      * Card totals for the student view.
      *
-     * Tipo 1 and tipo 2 each call GetInformeConexionesAlumnoGeneral.
-     * That response has General and no class list.
+     * GetInformeAsistenciaAlumno sends General and the class list in one response,
+     * so this is the same single call as fetch_user().
      *
      * @param \stdClass $course Course record.
      * @param \stdClass $user User record (needs username / idnumber).
@@ -91,10 +98,7 @@ class conexiones_client {
      * @return array{live: array, delayed: array}
      */
     public static function fetch_cards(\stdClass $course, \stdClass $user, bool $force = false): array {
-        return [
-            'live'    => self::fetch_tipo($course, $user, self::TIPO_DIRECTO, $force, self::PATH_GENERAL),
-            'delayed' => self::fetch_tipo($course, $user, self::TIPO_DIFERIDO, $force, self::PATH_GENERAL),
-        ];
+        return self::fetch_user($course, $user, $force);
     }
 
     /**
@@ -104,7 +108,7 @@ class conexiones_client {
      * @param \stdClass $user User record.
      * @param int $tipo 1 or 2.
      * @param bool $force Skip the short-lived MUC cache.
-     * @param string $path Informe path. The teacher tab uses the combined report.
+     * @param string $path Informe path. GetInformeAsistenciaAlumno by default (no Rol in the body).
      * @return array Summarised payload.
      */
     public static function fetch_tipo(
@@ -112,7 +116,7 @@ class conexiones_client {
         \stdClass $user,
         int $tipo,
         bool $force = false,
-        string $path = self::PATH_INFORME
+        string $path = self::PATH_ASISTENCIA
     ): array {
         $empty = [
             'ok'      => false,
@@ -125,6 +129,11 @@ class conexiones_client {
         ];
         if ($tipo !== self::TIPO_DIRECTO && $tipo !== self::TIPO_DIFERIDO) {
             return $empty;
+        }
+        if ($path === self::PATH_ASISTENCIA) {
+            // The attendance report is asked once, without Tipo. Return the requested side.
+            $both = self::fetch_asistencia($course, $user, $force);
+            return $tipo === self::TIPO_DIRECTO ? $both['live'] : $both['delayed'];
         }
         if (!self::is_configured()) {
             $empty['error'] = 'notconfigured';
@@ -146,21 +155,7 @@ class conexiones_client {
             }
         }
 
-        $campus  = self::campus_info();
-        $field   = $campus['userid_field'];
-        $alumnoid = (string)($user->$field ?? $user->username);
-        $aula    = trim((string)$course->idnumber);
-        if ($aula === '') {
-            $aula = trim((string)$course->shortname);
-        }
-
-        $body = [
-            'Origen'     => $campus['origen'],
-            'AlumnoId'   => $alumnoid,
-            'Tipo'       => $tipo,
-            'Rol'        => 'alumno',
-            'AulaMoodle' => $aula,
-        ];
+        $body = self::request_body($course, $user, $tipo, $path);
 
         try {
             $result = self::post($path, $body);
@@ -193,6 +188,395 @@ class conexiones_client {
         $summary['request'] = $request;
         $cache->set($cachekey, $summary);
         return $summary;
+    }
+
+    /**
+     * Live and recording attendance from one call without Tipo, cached in MUC for 15 minutes.
+     *
+     * The cache key is {courseid}_{userid}_asistencia_v2. The class detail
+     * (fetch_sessions) reads the same entry, so it does not repeat the call.
+     * A failed call is not cached.
+     *
+     * @param \stdClass $course Course record.
+     * @param \stdClass $user User record.
+     * @param bool $force Skip the short-lived MUC cache.
+     * @return array{ok: bool, live: array, delayed: array, error: string, request: array|null}
+     */
+    public static function fetch_asistencia(\stdClass $course, \stdClass $user, bool $force = false): array {
+        $empty = [
+            'ok'      => false,
+            'label'   => '-',
+            'count'   => 0,
+            'seconds' => 0,
+            'rows'    => [],
+            'error'   => '',
+            'request' => null,
+        ];
+        $fail = static function (string $error, ?array $request) use ($empty): array {
+            $side = $empty;
+            $side['error'] = $error;
+            $side['request'] = $request;
+            return ['ok' => false, 'live' => $side, 'delayed' => $side, 'error' => $error, 'request' => $request];
+        };
+        if (!self::is_configured()) {
+            return $fail('notconfigured', null);
+        }
+
+        $cache = \cache::make('report_courseradar', 'conexiones');
+        $cachekey = $course->id . '_' . $user->id . '_asistencia_v2';
+        if (!$force) {
+            $cached = $cache->get($cachekey);
+            if (is_array($cached) && isset($cached['live'], $cached['delayed'])) {
+                return $cached;
+            }
+        }
+
+        $body = self::request_body($course, $user, 0, self::PATH_ASISTENCIA);
+        try {
+            $result = self::post(self::PATH_ASISTENCIA, $body);
+        } catch (\Throwable $e) {
+            return $fail($e->getMessage(), ['method' => 'POST', 'path' => self::PATH_ASISTENCIA, 'body' => $body]);
+        }
+
+        $request = [
+            'method'    => 'POST',
+            'url'       => $result['url'] ?? '',
+            'path'      => self::PATH_ASISTENCIA,
+            'body'      => $body,
+            'http_code' => $result['http_code'] ?? 0,
+            'raw'       => $result['raw'] ?? '',
+        ];
+        if (!empty($result['error']) || ($result['http_code'] ?? 0) >= 400 || ($result['http_code'] ?? 0) < 1) {
+            return $fail($result['error'] ?? ('HTTP ' . ($result['http_code'] ?? 0)), $request);
+        }
+
+        $sides = self::split_asistencia($result['data'] ?? null);
+        $out = ['ok' => true, 'error' => '', 'request' => $request];
+        foreach (['live' => self::TIPO_DIRECTO, 'delayed' => self::TIPO_DIFERIDO] as $side => $tipo) {
+            $summary = self::summarise($sides[$side], $tipo);
+            $summary['request'] = $request;
+            $out[$side] = $summary;
+        }
+        $cache->set($cachekey, $out);
+        return $out;
+    }
+
+    /**
+     * Separate the live side and the recording side of one attendance response.
+     *
+     * The response without Tipo has not been seen yet, so several shapes are
+     * accepted:
+     * - Two blocks, one per side, for example datosInforme.Directo and
+     *   datosInforme.Grabaciones, or a list of two reports with Tipo.
+     * - One General with the totals of both sides, told apart by name
+     *   (live: PorcentajeDirecto, HorasZoom, HorasDirecto...; recordings:
+     *   PorcentajeGrabacion, PorcentajeDiferido, HorasGrabacion, HorasVimeo...).
+     * - One class list where each class carries both sides, either as fields
+     *   with those names or as nested Directo / Grabacion objects, or where
+     *   each class says its side with Tipo.
+     * - Classes repeated once per side.
+     * When a side has no field of its own, it keeps the answer of summarise()
+     * for that tipo, as when Tipo was sent. A class with no side mark and no
+     * side fields (for example a future class) is listed on both sides.
+     *
+     * @param mixed $data Decoded JSON.
+     * @return array{live: array, delayed: array} Payloads that summarise() can read.
+     */
+    public static function split_asistencia($data): array {
+        $livekeys = [
+            'PorcentajeDirecto', 'PorcentajeZoom', 'PorcentajeEnDirecto', 'HorasZoom', 'HorasDirecto',
+            'HorasEnDirecto', 'HorasTelepresencia', 'HorasClaseDirecto', 'TiempoZoom', 'TiempoDirecto',
+        ];
+        $delayedkeys = [
+            'PorcentajeGrabacion', 'PorcentajeDiferido', 'PorcentajeVimeo', 'HorasGrabacion', 'HorasVimeo',
+            'HorasDiferido', 'HorasClaseGrabacion', 'TiempoVimeo', 'TiempoGrabacion', 'GrabacionValida',
+            'GrabacionDisponible', 'IdsGrabacion',
+        ];
+        $report = $data;
+        if (is_array($report) && isset($report['datosInforme']) && is_array($report['datosInforme'])) {
+            $report = $report['datosInforme'];
+        }
+        if (!is_array($report)) {
+            return ['live' => [], 'delayed' => []];
+        }
+
+        // Two blocks, one per side.
+        $blocks = self::asistencia_side_blocks($report);
+        if ($blocks !== null) {
+            return $blocks;
+        }
+
+        $general = (isset($report['General']) && is_array($report['General'])) ? $report['General'] : [];
+        if (!$general && !$report) {
+            $general = [];
+        }
+        $list = [];
+        foreach (['Asistencias', 'asistencias', 'Clases', 'clases'] as $key) {
+            if (!empty($report[$key]) && is_array($report[$key])) {
+                $list = $report[$key];
+                break;
+            }
+        }
+        if (!$list && !$general) {
+            $list = self::extract_list($report);
+        }
+
+        $sides = [
+            'live'    => ['General' => self::asistencia_general_side($general, 'live', $livekeys, $delayedkeys), 'Clases' => []],
+            'delayed' => ['General' => self::asistencia_general_side($general, 'delayed', $livekeys, $delayedkeys), 'Clases' => []],
+        ];
+        foreach ($list as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            foreach (self::asistencia_class_sides($item, $livekeys, $delayedkeys) as $side => $classitem) {
+                $sides[$side]['Clases'][] = $classitem;
+            }
+        }
+        return $sides;
+    }
+
+    /**
+     * Two separate blocks in the response, one per side, or null when there are none.
+     *
+     * @param array $report Response, already unwrapped from datosInforme.
+     * @return array{live: array, delayed: array}|null
+     */
+    private static function asistencia_side_blocks(array $report): ?array {
+        $names = [
+            'live'    => ['Directo', 'directo', 'EnDirecto', 'SesionesDirecto', 'Zoom', 'Live', 'Tipo1'],
+            'delayed' => ['Grabaciones', 'Grabacion', 'grabaciones', 'Diferido', 'diferido', 'Vimeo', 'Recordings', 'Tipo2'],
+        ];
+        $found = [];
+        foreach ($names as $side => $keys) {
+            foreach ($keys as $key) {
+                if (isset($report[$key]) && is_array($report[$key])) {
+                    $found[$side] = $report[$key];
+                    break;
+                }
+            }
+        }
+        if (count($found) === 2) {
+            return ['live' => $found['live'], 'delayed' => $found['delayed']];
+        }
+
+        // A list of reports, each with its Tipo.
+        if (self::is_list($report) && count($report) >= 2) {
+            $bytipo = [];
+            foreach ($report as $entry) {
+                if (!is_array($entry)) {
+                    continue;
+                }
+                $inner = (isset($entry['datosInforme']) && is_array($entry['datosInforme'])) ? $entry['datosInforme'] : $entry;
+                $tipo = self::asistencia_tipo($entry['Tipo'] ?? $inner['Tipo'] ?? ($inner['General']['Tipo'] ?? null));
+                if ($tipo !== null && !isset($bytipo[$tipo])) {
+                    $bytipo[$tipo] = $inner;
+                }
+            }
+            if (isset($bytipo[self::TIPO_DIRECTO], $bytipo[self::TIPO_DIFERIDO])) {
+                return ['live' => $bytipo[self::TIPO_DIRECTO], 'delayed' => $bytipo[self::TIPO_DIFERIDO]];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * General totals that belong to one side.
+     *
+     * Fields of the other side are removed, so the live card never shows the
+     * recording percentage and the other way round. When this side has no field
+     * of its own and the other side is named, its fields are removed so this side
+     * does not borrow them. When neither side is named, General is left as it came.
+     *
+     * @param array $general General object.
+     * @param string $side live or delayed.
+     * @param array $livekeys Field names of the live side.
+     * @param array $delayedkeys Field names of the recording side.
+     * @return array
+     */
+    private static function asistencia_general_side(array $general, string $side, array $livekeys, array $delayedkeys): array {
+        $own = $side === 'live' ? $livekeys : $delayedkeys;
+        $other = $side === 'live' ? $delayedkeys : $livekeys;
+        // A side is recognised by its totals, not by planned hours alone.
+        $planned = ['HorasTelepresencia', 'HorasClaseDirecto', 'HorasClaseGrabacion'];
+        $hasown = false;
+        foreach ($own as $key) {
+            if (in_array($key, $planned, true)) {
+                continue;
+            }
+            if (array_key_exists($key, $general) && !is_array($general[$key])) {
+                $hasown = true;
+                break;
+            }
+        }
+        $hasother = false;
+        foreach ($other as $key) {
+            if (in_array($key, $planned, true)) {
+                continue;
+            }
+            if (array_key_exists($key, $general) && !is_array($general[$key])) {
+                $hasother = true;
+                break;
+            }
+        }
+        if (!$hasown && !$hasother) {
+            // Neither side is named: same names as when Tipo was sent.
+            return $general;
+        }
+        if (!$hasown) {
+            // Only the other side is named: this side has no total of its own,
+            // so it must not borrow the other side's figures.
+            foreach ($other as $key) {
+                unset($general[$key]);
+            }
+            foreach (['Horas', 'Porcentaje'] as $key) {
+                unset($general[$key]);
+            }
+            return $general;
+        }
+        foreach ($other as $key) {
+            unset($general[$key]);
+        }
+        return $general;
+    }
+
+    /**
+     * The class as it belongs to each side, keyed by live and/or delayed.
+     *
+     * @param array $item One class.
+     * @param array $livekeys Field names of the live side.
+     * @param array $delayedkeys Field names of the recording side.
+     * @return array<string, array>
+     */
+    private static function asistencia_class_sides(array $item, array $livekeys, array $delayedkeys): array {
+        $tipo = self::asistencia_tipo($item['Tipo'] ?? $item['tipo'] ?? null);
+        if ($tipo !== null) {
+            return [$tipo === self::TIPO_DIRECTO ? 'live' : 'delayed' => $item];
+        }
+
+        $nested = ['live' => ['Directo', 'directo', 'EnDirecto', 'Zoom'], 'delayed' => ['Grabacion', 'Grabaciones', 'Diferido', 'Vimeo']];
+        $nestedfound = [];
+        foreach ($nested as $side => $keys) {
+            foreach ($keys as $key) {
+                if (isset($item[$key]) && is_array($item[$key])) {
+                    $nestedfound[$side] = $item[$key];
+                    break;
+                }
+            }
+        }
+
+        $common = $item;
+        foreach ($livekeys as $key) {
+            unset($common[$key]);
+        }
+        foreach ($delayedkeys as $key) {
+            unset($common[$key]);
+        }
+        foreach ($nested as $keys) {
+            foreach ($keys as $key) {
+                unset($common[$key]);
+            }
+        }
+
+        $parts = [];
+        foreach (['live', 'delayed'] as $side) {
+            $own = $side === 'live' ? $livekeys : $delayedkeys;
+            $part = [];
+            foreach ($own as $key) {
+                if (array_key_exists($key, $item)) {
+                    $part[$key] = $item[$key];
+                }
+            }
+            if (isset($nestedfound[$side])) {
+                $part = array_merge($part, $nestedfound[$side]);
+            }
+            if ($part) {
+                $parts[$side] = $part;
+            }
+        }
+
+        if (!$parts) {
+            // No side mark: a shared class, listed on both sides.
+            return ['live' => $item, 'delayed' => $item];
+        }
+
+        $out = [];
+        foreach ($parts as $side => $part) {
+            $classitem = array_merge($common, $part);
+            // The live percentage is read through the names summarise() knows.
+            if ($side === 'live') {
+                foreach (['PorcentajeDirecto', 'PorcentajeZoom', 'PorcentajeEnDirecto'] as $key) {
+                    if (
+                        isset($classitem[$key]) && !is_array($classitem[$key])
+                        && !isset($classitem['PorcentajeVisionado']) && !isset($classitem['PorcentajeGrabacion'])
+                    ) {
+                        $classitem['PorcentajeVisionado'] = $classitem[$key];
+                        break;
+                    }
+                }
+            } else if (
+                isset($classitem['PorcentajeDiferido']) && !isset($classitem['PorcentajeGrabacion'])
+                && !isset($classitem['PorcentajeVisionado'])
+            ) {
+                $classitem['PorcentajeGrabacion'] = $classitem['PorcentajeDiferido'];
+            }
+            $out[$side] = $classitem;
+        }
+        return $out;
+    }
+
+    /**
+     * Side of a Tipo value: 1 live, 2 recordings, null when unknown.
+     *
+     * @param mixed $value
+     * @return int|null
+     */
+    private static function asistencia_tipo($value): ?int {
+        if ($value === null || is_array($value) || is_bool($value)) {
+            return null;
+        }
+        $text = strtolower(trim((string)$value));
+        if ($text === '1' || in_array($text, ['directo', 'endirecto', 'live', 'zoom'], true)) {
+            return self::TIPO_DIRECTO;
+        }
+        if ($text === '2' || in_array($text, ['diferido', 'grabacion', 'grabación', 'grabaciones', 'vimeo', 'delayed'], true)) {
+            return self::TIPO_DIFERIDO;
+        }
+        return null;
+    }
+
+    /**
+     * JSON body for an Informes endpoint.
+     *
+     * The connection reports send Rol and Tipo. GetInformeAsistenciaAlumno sends neither.
+     *
+     * @param \stdClass $course Course record.
+     * @param \stdClass $user User record (needs username / idnumber).
+     * @param int $tipo 1 live, 2 on-demand.
+     * @param string $path Informe path.
+     * @return array
+     */
+    public static function request_body(\stdClass $course, \stdClass $user, int $tipo, string $path): array {
+        $campus   = self::campus_info();
+        $field    = $campus['userid_field'];
+        $alumnoid = (string)($user->$field ?? $user->username);
+        $aula     = trim((string)$course->idnumber);
+        if ($aula === '') {
+            $aula = trim((string)$course->shortname);
+        }
+
+        $body = [
+            'Origen'     => $campus['origen'],
+            'AlumnoId'   => $alumnoid,
+            'Tipo'       => $tipo,
+            'Rol'        => 'alumno',
+            'AulaMoodle' => $aula,
+        ];
+        if ($path === self::PATH_ASISTENCIA) {
+            // Without Tipo, GetInformeAsistenciaAlumno returns live sessions and recordings together.
+            unset($body['Rol'], $body['Tipo']);
+        }
+        return $body;
     }
 
     /**
@@ -262,11 +646,12 @@ class conexiones_client {
     /**
      * One row per class, with live time and recording time side by side.
      *
-     * Both sides come from GetInformeConexionesAlumnoDetalle. Tipo 1 is the live
-     * percentage and tipo 2 is the deferred percentage. Each sentence shows
-     * PorcentajeVisionado. The bar uses ValorClase times that percentage.
-     * ValorClase is the 100 % of the bar. A past class with no percentage is kept.
-     * The card endpoints are not called.
+     * Both sides come from one call to GetInformeAsistenciaAlumno without Tipo,
+     * the same response fetch_user() caches (same MUC key), so opening the detail
+     * does not repeat the call while the 15 minutes last. Each side shows the
+     * percentage as written (PorcentajeGrabacion, PorcentajeDirecto or
+     * PorcentajeVisionado). The bar uses ValorClase times that percentage.
+     * ValorClase is the 100 % of the bar. Asignatura and Profesor travel with the row.
      *
      * @param \stdClass $course Course record.
      * @param \stdClass $user User record (needs username / idnumber).
@@ -278,27 +663,15 @@ class conexiones_client {
             'rows'  => [],
             'error' => '',
         ];
-        if (!self::is_configured()) {
-            $empty['error'] = 'notconfigured';
-            return $empty;
-        }
-
-        $liveinforme = self::fetch_tipo($course, $user, self::TIPO_DIRECTO, false, self::PATH_DETALLE);
-        $delayedinforme = self::fetch_tipo($course, $user, self::TIPO_DIFERIDO, false, self::PATH_DETALLE);
-        $liveok = !empty($liveinforme['ok']);
-        $delayedok = !empty($delayedinforme['ok']);
-        if (!$liveok && !$delayedok) {
-            $empty['error'] = $liveinforme['error']
-                ?: ($delayedinforme['error'] ?: 'All APIs failed');
+        $both = self::fetch_asistencia($course, $user, false);
+        if (empty($both['ok'])) {
+            $empty['error'] = $both['error'] ?: 'All APIs failed';
             return $empty;
         }
 
         return [
             'ok'    => true,
-            'rows'  => self::sessions_from_informe(
-                $liveok ? $liveinforme['rows'] : [],
-                $delayedok ? $delayedinforme['rows'] : []
-            ),
+            'rows'  => self::sessions_from_informe($both['live']['rows'], $both['delayed']['rows']),
             'error' => '',
         ];
     }
@@ -525,6 +898,8 @@ class conexiones_client {
                 $session['future'] = !empty($row['future']);
                 $session['classseconds'] = 0;
                 $session['planseconds'] = 0;
+                $session['subject'] = '';
+                $session['teacher'] = '';
                 $map[$key] = $session;
             }
             $secs = (int)($row['seconds'] ?? 0);
@@ -546,6 +921,11 @@ class conexiones_client {
             $plansecs = (int)($row['planseconds'] ?? 0);
             if ((int)$map[$key]['planseconds'] <= 0 && $plansecs > 0) {
                 $map[$key]['planseconds'] = $plansecs;
+            }
+            foreach (['subject', 'teacher'] as $field) {
+                if ($map[$key][$field] === '' && !empty($row[$field])) {
+                    $map[$key][$field] = (string)$row[$field];
+                }
             }
             // Delayed is applied second, so its GrabacionValida wins.
             if (array_key_exists('recordingvalid', $row)) {
@@ -579,7 +959,7 @@ class conexiones_client {
      * Student text for one class, copied from the informe.
      *
      * TiempoZoom or TiempoVimeo wins when the response still sends it.
-     * Otherwise the sentence uses PorcentajeVisionado as written. An absent
+     * Otherwise the sentence uses PorcentajeVisionado (or PorcentajeGrabacion) as written. An absent
      * field stays empty so the caller can keep its own zero.
      *
      * @param array $item One asistencia.
@@ -595,10 +975,26 @@ class conexiones_client {
                 return $time;
             }
         }
-        if (!isset($item['PorcentajeVisionado']) || is_array($item['PorcentajeVisionado'])) {
-            return '';
+        $key = self::class_percent_key($item);
+        return $key === null ? '' : trim((string)$item[$key]);
+    }
+
+    /**
+     * Key that holds the student's percentage for one class.
+     *
+     * PorcentajeVisionado is the connection reports. PorcentajeGrabacion is
+     * GetInformeAsistenciaAlumno. Both are a percentage of ValorClase.
+     *
+     * @param array $item One asistencia or clase.
+     * @return string|null Null when neither key carries a value.
+     */
+    private static function class_percent_key(array $item): ?string {
+        foreach (['PorcentajeVisionado', 'PorcentajeGrabacion'] as $key) {
+            if (isset($item[$key]) && !is_array($item[$key]) && trim((string)$item[$key]) !== '') {
+                return $key;
+            }
         }
-        return trim((string)$item['PorcentajeVisionado']);
+        return null;
     }
 
     /**
@@ -730,6 +1126,10 @@ class conexiones_client {
             $list = $data['Asistencias'];
         } else if (!empty($data['asistencias']) && is_array($data['asistencias'])) {
             $list = $data['asistencias'];
+        } else if (!empty($data['Clases']) && is_array($data['Clases'])) {
+            $list = $data['Clases'];
+        } else if (!empty($data['clases']) && is_array($data['clases'])) {
+            $list = $data['clases'];
         } else {
             $list = self::extract_list($data);
         }
@@ -768,9 +1168,15 @@ class conexiones_client {
                 'classseconds'  => $classsecs,
                 'classduration' => $classsecs > 0 ? \report_courseradar_format_dedication($classsecs) : '',
                 'planseconds'   => self::plan_seconds($item),
+                'subject'       => self::first_string($item, ['Asignatura']),
+                'teacher'       => self::first_string($item, ['Profesor']),
                 'future'        => !empty($item['Futura']),
             ];
+            // The attendance report without Tipo sends GrabacionDisponible instead of GrabacionValida.
             $valid = self::optional_bool($item, 'GrabacionValida');
+            if ($valid === null) {
+                $valid = self::optional_bool($item, 'GrabacionDisponible');
+            }
             if ($valid !== null) {
                 $row['recordingvalid'] = $valid;
             }
@@ -1143,7 +1549,8 @@ class conexiones_client {
     /**
      * Percentage string from General, for the requested report type.
      *
-     * Live reports use PorcentajeDirecto. On-demand reports use PorcentajeDiferido.
+     * Live reports use PorcentajeDirecto. On-demand reports use PorcentajeDiferido,
+     * or PorcentajeGrabacion in GetInformeAsistenciaAlumno.
      *
      * @param array $item General object.
      * @param int $tipo 1 live, 2 on-demand.
@@ -1151,30 +1558,36 @@ class conexiones_client {
      */
     private static function extract_percent(array $item, int $tipo): ?string {
         if ($tipo === self::TIPO_DIFERIDO) {
-            $key = 'PorcentajeDiferido';
+            // PorcentajeGrabacion is the recordings percentage of GetInformeAsistenciaAlumno.
+            $keys = ['PorcentajeDiferido', 'PorcentajeGrabacion'];
         } else if ($tipo === self::TIPO_DIRECTO) {
-            $key = 'PorcentajeDirecto';
+            // The live answer of GetInformeAsistenciaAlumno is not known yet: accept the
+            // live names and, as fallback, the same names as the recordings answer.
+            $keys = ['PorcentajeDirecto', 'PorcentajeGrabacion'];
         } else {
             return null;
         }
-        if (!array_key_exists($key, $item) || is_array($item[$key])) {
-            return null;
+        foreach ($keys as $key) {
+            if (!array_key_exists($key, $item) || is_array($item[$key])) {
+                continue;
+            }
+            $value = trim((string)$item[$key]);
+            if ($value === '' || $value === '-') {
+                continue;
+            }
+            if (substr($value, -1) === '%') {
+                return $value;
+            }
+            if (!is_numeric($value)) {
+                continue;
+            }
+            $number = (float)$value;
+            $shown = abs($number - round($number)) < 0.05
+                ? (string)(int)round($number)
+                : rtrim(rtrim(number_format($number, 1, '.', ''), '0'), '.');
+            return $shown . '%';
         }
-        $value = trim((string)$item[$key]);
-        if ($value === '' || $value === '-') {
-            return null;
-        }
-        if (substr($value, -1) === '%') {
-            return $value;
-        }
-        if (!is_numeric($value)) {
-            return null;
-        }
-        $number = (float)$value;
-        $shown = abs($number - round($number)) < 0.05
-            ? (string)(int)round($number)
-            : rtrim(rtrim(number_format($number, 1, '.', ''), '0'), '.');
-        return $shown . '%';
+        return null;
     }
 
     /**
@@ -1351,7 +1764,7 @@ class conexiones_client {
             return $data;
         }
         $keys = [
-            'Asistencias', 'asistencias', 'Sesiones', 'sesiones',
+            'Asistencias', 'asistencias', 'Clases', 'clases', 'Sesiones', 'sesiones',
             'Conexiones', 'conexiones', 'Informe', 'informe',
             'Items', 'items', 'Resultado', 'resultado', 'data', 'Data',
         ];
@@ -1480,9 +1893,10 @@ class conexiones_client {
      * @return int|null
      */
     private static function explicit_general_seconds(array $general, int $tipo): ?int {
+        // HorasGrabacion is the student's recording time in GetInformeAsistenciaAlumno.
         $keys = $tipo === self::TIPO_DIFERIDO
-            ? ['HorasVimeo', 'Horas', 'HorasZoom']
-            : ['HorasZoom', 'Horas', 'HorasVimeo'];
+            ? ['HorasVimeo', 'HorasGrabacion', 'Horas', 'HorasZoom']
+            : ['HorasZoom', 'HorasDirecto', 'Horas', 'HorasGrabacion', 'HorasVimeo'];
         $sawzero = false;
         foreach ($keys as $key) {
             if (!array_key_exists($key, $general) || is_array($general[$key])) {
@@ -1498,7 +1912,7 @@ class conexiones_client {
     }
 
     /**
-     * HorasTelepresencia is the planned course length.
+     * HorasTelepresencia, HorasClaseDirecto and HorasClaseGrabacion are the planned length.
      * DuracionReal and ValorClase are the class length, not the student time.
      *
      * @param string $key
@@ -1507,12 +1921,14 @@ class conexiones_client {
     private static function skip_duration_key(string $key): bool {
         $key = strtolower($key);
         return strpos($key, 'telepresencia') !== false
+            || $key === 'horasclasegrabacion'
+            || $key === 'horasclasedirecto'
             || $key === 'duracionreal'
             || $key === 'valorclase';
     }
 
     /**
-     * Student seconds from PorcentajeVisionado of ValorClase.
+     * Student seconds from PorcentajeVisionado (or PorcentajeGrabacion) of ValorClase.
      *
      * 99.97% of 1h 4' is 1.2 seconds under a full minute. A value within 2 seconds
      * of a whole minute snaps to that minute, so the label stays 1h 4m. The result
@@ -1522,14 +1938,19 @@ class conexiones_client {
      * @return int Zero when the percentage is missing or not positive.
      */
     private static function seconds_from_visionado_percent(array $item): int {
-        if (!isset($item['PorcentajeVisionado']) || is_array($item['PorcentajeVisionado'])) {
+        $percentkey = self::class_percent_key($item);
+        if ($percentkey === null) {
             return 0;
         }
-        $percent = self::parse_percent_number($item['PorcentajeVisionado']);
+        $percent = self::parse_percent_number($item[$percentkey]);
         if ($percent === null || $percent <= 0) {
             return 0;
         }
         $plan = self::plan_seconds($item);
+        if ($plan <= 0) {
+            // No ValorClase: the percentage is of the class length, DuracionReal.
+            $plan = self::class_seconds($item);
+        }
         if ($plan <= 0) {
             return 0;
         }

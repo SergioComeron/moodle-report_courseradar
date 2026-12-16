@@ -833,6 +833,11 @@ if ($hasconexiones && !empty($students)) {
 
 // Output.
 echo $OUTPUT->header();
+if ($hasconexiones) {
+    // Styles and window.crSessions.render(), the per-class detail shared with the student view.
+    // The teacher sees the written detail only, without the per-session bars.
+    echo $OUTPUT->render_from_template('report_courseradar/sessions_list', ['teacher' => true]);
+}
 // phpcs:disable
 ?>
 <style>
@@ -1090,6 +1095,16 @@ function crLoadConexiones() {
                     liveCell.setAttribute('data-timefetched', data.timefetched || 0);
                     liveCell.setAttribute('data-live-label', (data.live && data.live.label) || '');
                     liveCell.setAttribute('data-delayed-label', (data.delayed && data.delayed.label) || '');
+                    // The class detail of this student is out of date. The refresh has just
+                    // cached the answers, so loading it again does not call the API.
+                    var sessionsSlot = document.querySelector('[data-cr-sessions="' + uid + '"]');
+                    if (sessionsSlot) {
+                        sessionsSlot.removeAttribute('data-cr-loaded');
+                        var sessionsRow = sessionsSlot.closest('tr');
+                        if (sessionsRow && sessionsRow.style.display === 'table-row') {
+                            crLoadSessions(sessionsSlot);
+                        }
+                    }
                 }
                 setStatusDone(data.timefetched || 0);
             })
@@ -1189,7 +1204,38 @@ function crToggle(btn, rowId) {
     } else {
         row.style.display = 'table-row';
         btn.classList.add('cr-btn-active');
+        var slot = row.querySelector('[data-cr-sessions]');
+        var panel = slot ? slot.closest('.cr-dtab-panel') : null;
+        if (slot && panel && !panel.classList.contains('d-none')) {
+            crLoadSessions(slot);
+        }
     }
+}
+
+/* Class-by-class detail of one student: GetInformeAsistenciaAlumno, tipo 1 and tipo 2. */
+function crLoadSessions(slot) {
+    if (slot.getAttribute('data-cr-loaded') === '1' || slot.getAttribute('data-cr-loading') === '1') {
+        return;
+    }
+    slot.setAttribute('data-cr-loading', '1');
+    slot.innerHTML = '<p class="small text-muted mb-0"><span class="spinner-border spinner-border-sm" role="status"></span></p>';
+    var url = M.cfg.wwwroot + '/report/courseradar/conexiones.php'
+        + '?id=<?php echo (int)$courseid; ?>&userid=' + encodeURIComponent(slot.getAttribute('data-cr-sessions'))
+        + '&visionado=1&sesskey=' + encodeURIComponent(M.cfg.sesskey);
+    fetch(url, {credentials: 'same-origin'})
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            slot.innerHTML = window.crSessions.render(data);
+            if (data && data.ok !== false) {
+                slot.setAttribute('data-cr-loaded', '1');
+            }
+        })
+        .catch(function() {
+            slot.innerHTML = window.crSessions.render({ok: false, rows: []});
+        })
+        .then(function() {
+            slot.removeAttribute('data-cr-loading');
+        });
 }
 
 function crSwitchDetailTab(btn, panel) {
@@ -1203,6 +1249,10 @@ function crSwitchDetailTab(btn, panel) {
     var target = wrap.querySelector('[data-cr-panel="' + panel + '"]');
     if (target) {
         target.classList.remove('d-none');
+        var slot = target.querySelector('[data-cr-sessions]');
+        if (slot) {
+            crLoadSessions(slot);
+        }
     }
 }
 
@@ -2821,7 +2871,20 @@ function crDrawScatter() {
           <tr id="<?php echo $studetailid; ?>" class="cr-detail-row" style="display:none;">
             <td colspan="<?php echo $stucols; ?>">
               <div class="cr-detail-inner p-3">
-                <div class="cr-dtab-panel cr-detail-modules" data-cr-panel="res">
+                <?php if ($hasconexiones): ?>
+                <div class="cr-dtabs">
+                  <button type="button" class="cr-dtab active" onclick="event.stopPropagation(); crSwitchDetailTab(this,'zoom')">
+                    <?php echo get_string('visionadosessions', 'report_courseradar'); ?>
+                  </button>
+                  <button type="button" class="cr-dtab" onclick="event.stopPropagation(); crSwitchDetailTab(this,'res')">
+                    <?php echo get_string('resourcesvisited', 'report_courseradar'); ?>
+                  </button>
+                </div>
+                <div class="cr-dtab-panel cr-sessions-wrap" data-cr-panel="zoom">
+                  <div data-cr-sessions="<?php echo (int)$uid; ?>"><?php echo report_courseradar_loading(true); ?></div>
+                </div>
+                <?php endif; ?>
+                <div class="cr-dtab-panel cr-detail-modules <?php echo $hasconexiones ? 'd-none' : ''; ?>" data-cr-panel="res">
                 <div class="d-flex gap-2 mb-2 flex-wrap">
                   <small class="text-muted d-flex align-items-center gap-1"><span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:#0d6efd22;border:1px solid #0d6efd55;flex-shrink:0;"></span><?php echo get_string('haveviewed', 'report_courseradar'); ?></small>
                   <small class="text-muted d-flex align-items-center gap-1"><span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:#19875422;border:1px solid #19875455;flex-shrink:0;"></span><?php echo get_string('completion', 'report_courseradar'); ?></small>

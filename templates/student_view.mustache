@@ -157,6 +157,28 @@
   </div>
   {{#showconexiones}}
     <p class="small text-muted mb-2">{{#str}}conexionesviewdelay, report_courseradar{{/str}}</p>
+    {{> report_courseradar/sessions_list}}
+    <div class="card cr-card cr-sessions-wrap mb-4" id="cr-sessions">
+      <div class="card-body">
+        <p class="small text-muted mb-2">{{#str}}conexionesdetailintro, report_courseradar{{/str}}</p>
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <h5 class="mb-0 fw-bold">{{#str}}visionadosessions, report_courseradar{{/str}}</h5>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="cr-sessions-detail"
+                  aria-expanded="false" aria-controls="cr-sessions-panel">
+            {{#str}}details, report_courseradar{{/str}}
+          </button>
+        </div>
+        <div id="cr-sessions-panel" class="d-none mt-3">
+          <div class="d-flex flex-wrap justify-content-end align-items-center gap-2 mb-2">
+            <div class="cr-session-legend small">
+              <span><i class="cr-swatch cr-swatch-live" aria-hidden="true"></i> {{#str}}visionadolive, report_courseradar{{/str}}</span>
+              <span><i class="cr-swatch cr-swatch-rec" aria-hidden="true"></i> {{#str}}visionadorecording, report_courseradar{{/str}}</span>
+            </div>
+          </div>
+          <div id="cr-sessions-body"></div>
+        </div>
+      </div>
+    </div>
   {{/showconexiones}}
   {{/haskpis}}
 
@@ -399,6 +421,9 @@ document.addEventListener('DOMContentLoaded', function() {
         .catch(function() { /* KPIs already shown. */ });
 
     {{#showconexiones}}
+    var sessionRows = {{{conexionsessionsjson}}};
+    var sessionsPending = {{#conexstale}}true{{/conexstale}}{{^conexstale}}false{{/conexstale}};
+    var renderOpenSessions = function() {};
     var paintConexStat = function(el) {
         if (!el || el.dataset.pctonly === '1') {
             return;
@@ -435,9 +460,80 @@ document.addEventListener('DOMContentLoaded', function() {
                     paintConexStat(delayed);
                 }
             }
+            if (Array.isArray(data.sessions)) {
+                sessionRows = data.sessions;
+            }
+            sessionsPending = false;
+            renderOpenSessions();
         })
-        .catch(function() { /* Keep cached placeholders. */ });
+        .catch(function() {
+            /* Keep cached placeholders. */
+            sessionsPending = false;
+            renderOpenSessions();
+        });
     {{/conexstale}}
+
+    {{#showconexiones}}
+    var sessionBody = document.getElementById('cr-sessions-body');
+    var sessionBtn = document.getElementById('cr-sessions-detail');
+    var sessionPanel = document.getElementById('cr-sessions-panel');
+    var sessionsLoading = {{#quote}}{{#str}}visionadoloading, report_courseradar{{/str}}{{/quote}};
+    var sessionsFromApi = false;
+    var showStoredSessions = function() {
+        if (!sessionBody || !window.crSessions) {
+            return;
+        }
+        if (sessionRows.length) {
+            sessionBody.innerHTML = window.crSessions.render({ok: true, rows: sessionRows});
+            return;
+        }
+        if (sessionsPending) {
+            // The card refresh is running: it brings the class list with it.
+            sessionBody.innerHTML = '<p class="small text-muted mb-0">' + sessionsLoading + '</p>';
+            return;
+        }
+        if (sessionsFromApi) {
+            sessionBody.innerHTML = window.crSessions.render({ok: true, rows: []});
+            return;
+        }
+        // Nothing stored yet. Ask for the class list: it comes from the cached
+        // GetInformeAsistenciaAlumno answers while those last.
+        sessionsFromApi = true;
+        sessionBody.innerHTML = '<p class="small text-muted mb-0">' + sessionsLoading + '</p>';
+        var url = '{{wwwroot}}/report/courseradar/conexiones.php'
+            + '?id={{courseid}}&userid={{myid}}&visionado=1&sesskey={{sesskey}}';
+        fetch(url, {credentials: 'same-origin'})
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                if (data && data.ok !== false && Array.isArray(data.rows)) {
+                    sessionRows = data.rows;
+                }
+                sessionBody.innerHTML = window.crSessions.render(data);
+            })
+            .catch(function() {
+                sessionBody.innerHTML = window.crSessions.render({ok: false, rows: []});
+            });
+    };
+    renderOpenSessions = function() {
+        if (!sessionPanel || sessionPanel.classList.contains('d-none')) {
+            return;
+        }
+        showStoredSessions();
+    };
+    if (sessionBtn && sessionPanel) {
+        sessionBtn.addEventListener('click', function() {
+            var open = sessionBtn.getAttribute('aria-expanded') === 'true';
+            if (open) {
+                sessionPanel.classList.add('d-none');
+                sessionBtn.setAttribute('aria-expanded', 'false');
+                return;
+            }
+            sessionPanel.classList.remove('d-none');
+            sessionBtn.setAttribute('aria-expanded', 'true');
+            showStoredSessions();
+        });
+    }
+    {{/showconexiones}}
 });
 </script>
 
@@ -453,101 +549,11 @@ document.addEventListener('DOMContentLoaded', function() {
     color: #6c757d;
     margin-top: .2rem;
 }
-.cr-student .cr-session-kind { font-weight: 600; }
 .cr-student .cr-stat-label  { font-size: .9rem; font-weight: 600; margin-top: .25rem; }
 .cr-student .cr-card        { border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,.08); }
 .cr-student .cr-cmp-progress { height: 10px; border-radius: 6px; overflow: hidden; }
 .cr-student .cr-cmp-caption { font-size: .8rem; font-weight: 600; white-space: nowrap; min-width: 11rem; }
 .cr-student .cr-mod-icon    { width: 20px; height: 20px; }
-.cr-student .cr-session-legend { display: flex; gap: 1rem; color: #495057; }
-.cr-student .cr-swatch {
-    display: inline-block;
-    width: .85rem;
-    height: .3rem;
-    margin-right: .35rem;
-    border-radius: 2px;
-    vertical-align: 1px;
-}
-.cr-student .cr-swatch-live { background: #0d6efd; }
-.cr-student .cr-swatch-rec { background: #0f766e; }
-.cr-student .cr-session {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: .15rem;
-    padding: .75rem 0;
-    border-bottom: 1px solid #e9ecef;
-}
-.cr-student .cr-session:last-child { border-bottom: 0; }
-.cr-student .cr-session-main {
-    display: flex;
-    gap: 1rem;
-    align-items: center;
-}
-.cr-student .cr-session-when { flex: 0 0 14.5rem; width: 14.5rem; white-space: nowrap; }
-.cr-student .cr-session-clock { white-space: nowrap; }
-.cr-student .cr-session-counts { line-height: 1.25; }
-.cr-student .cr-session-cols {
-    display: flex;
-    flex: 1 1 auto;
-    flex-direction: column;
-    gap: .35rem;
-    align-items: stretch;
-    min-width: 0;
-}
-.cr-student .cr-session-metric {
-    display: flex;
-    align-items: center;
-    gap: .6rem;
-    min-width: 0;
-}
-.cr-student .cr-session-colwell {
-    flex: 0 0 12rem;
-    width: 12rem;
-    height: 8px;
-    display: flex;
-    align-items: stretch;
-    background: #e9ecef;
-    border-radius: 4px;
-    overflow: hidden;
-}
-.cr-student .cr-session-upcoming .cr-session-when,
-.cr-student .cr-session-upcoming .cr-session-time {
-    color: #8b95a1;
-    font-weight: 500;
-}
-.cr-student .cr-session-upcoming .cr-session-live-name,
-.cr-student .cr-session-upcoming .cr-session-rec-name {
-    color: #8b95a1;
-}
-.cr-student .cr-session-upcoming .cr-session-colwell {
-    background: #f1f3f5;
-}
-.cr-student .cr-session-pill {
-    flex: 0 0 auto;
-    margin-left: .5rem;
-    background: #e7f1ff;
-    color: #0d6efd;
-    border-radius: 999px;
-    padding: .15rem .7rem;
-    font-size: .75rem;
-    font-weight: 700;
-    white-space: nowrap;
-}
-.cr-student .cr-session-col { height: 100%; border-radius: 4px; }
-.cr-student .cr-session-live { background: #0d6efd; }
-.cr-student .cr-session-rec { background: #0f766e; }
-.cr-student .cr-session-time {
-    font-variant-numeric: tabular-nums;
-    font-weight: 600;
-    font-size: .8rem;
-}
-.cr-student .cr-session-live-name { color: #0d6efd; }
-.cr-student .cr-session-rec-name { color: #0f766e; }
-@media (max-width: 575.98px) {
-    .cr-student .cr-session-main { flex-direction: column; align-items: stretch; }
-    .cr-student .cr-session-when { width: auto; flex-basis: auto; }
-}
 /* Keep the activity chart inside its card on narrow columns. */
 .cr-student .chart-area     { max-width: 100%; }
 .cr-student .chart-image    { position: relative; width: 100%; }

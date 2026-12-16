@@ -229,14 +229,14 @@ class conexiones_store {
      *
      * @param \stdClass $course
      * @param \stdClass $user
-     * @param bool $cards Student cards call General and keep the stored class rows.
+     * @param bool $cards Kept for old callers and ignored: GetInformeAsistenciaAlumno
+     *                    sends the totals and the class list together, so the stored
+     *                    class rows are always refreshed with the cards.
      * @return array
      */
     public static function refresh_user(\stdClass $course, \stdClass $user, bool $cards = false): array {
-        $data = $cards
-            ? conexiones_client::fetch_cards($course, $user, true)
-            : conexiones_client::fetch_user($course, $user, true);
-        self::save((int)$course->id, (int)$user->id, $data, $cards);
+        $data = conexiones_client::fetch_user($course, $user, true);
+        self::save((int)$course->id, (int)$user->id, $data);
         $out = self::export(self::get((int)$course->id, (int)$user->id));
         $out['table'] = self::table_exists();
         $out['live'] = [

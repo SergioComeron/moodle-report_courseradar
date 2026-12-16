@@ -24,8 +24,8 @@
 
 defined('MOODLE_INTERNAL') || die();
 
-$plugin->version   = 2026112500;
+$plugin->version   = 2026121400;
 $plugin->requires  = 2024100700;
 $plugin->component = 'report_courseradar';
 $plugin->maturity  = MATURITY_ALPHA;
-$plugin->release   = '1.12.0'; // Version managed by release-please (x-release-please-version).
+$plugin->release   = '1.13.0-dev'; // Version managed by release-please (x-release-please-version).
