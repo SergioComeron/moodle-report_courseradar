@@ -454,7 +454,10 @@ class conexiones_client {
             return [$tipo === self::TIPO_DIRECTO ? 'live' : 'delayed' => $item];
         }
 
-        $nested = ['live' => ['Directo', 'directo', 'EnDirecto', 'Zoom'], 'delayed' => ['Grabacion', 'Grabaciones', 'Diferido', 'Vimeo']];
+        $nested = [
+            'live' => ['Directo', 'directo', 'EnDirecto', 'Zoom'],
+            'delayed' => ['Grabacion', 'Grabaciones', 'Diferido', 'Vimeo'],
+        ];
         $nestedfound = [];
         foreach ($nested as $side => $keys) {
             foreach ($keys as $key) {
