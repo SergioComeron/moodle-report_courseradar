@@ -1444,7 +1444,14 @@ final class lib_test extends \advanced_testcase {
      */
     public function test_include_future_sessions_adds_unheld_classes_at_zero(): void {
         $sessions = [
-            ['when' => '23/09/2026', 'start' => '19:00', 'live' => 18 * 60, 'delayed' => 0, 'livelabel' => '18m', 'delayedlabel' => '—'],
+            [
+                'when' => '23/09/2026',
+                'start' => '19:00',
+                'live' => 18 * 60,
+                'delayed' => 0,
+                'livelabel' => '18m',
+                'delayedlabel' => '—',
+            ],
         ];
         $informe = [
             [
@@ -2124,7 +2131,7 @@ final class lib_test extends \advanced_testcase {
         $client = \report_courseradar\conexiones_client::class;
         $this->assertSame('/Informes/GetInformeAsistenciaAlumno', $client::PATH_ASISTENCIA);
 
-        // fetch_tipo() asks for the attendance report unless a caller names another path.
+        // The fetch_tipo() method asks for the attendance report unless a caller names another path.
         $params = (new \ReflectionMethod($client, 'fetch_tipo'))->getParameters();
         $this->assertSame('path', $params[4]->getName());
         $this->assertSame($client::PATH_ASISTENCIA, $params[4]->getDefaultValue());
@@ -2133,7 +2140,11 @@ final class lib_test extends \advanced_testcase {
         $old = ['PATH_INFORME', 'PATH_GENERAL', 'PATH_DETALLE', 'GetVisionado', 'GetInformeConexiones', 'fetch_visionado'];
         foreach (['fetch_user', 'fetch_cards', 'fetch_sessions'] as $method) {
             $ref = new \ReflectionMethod($client, $method);
-            $lines = array_slice(file($ref->getFileName()), $ref->getStartLine() - 1, $ref->getEndLine() - $ref->getStartLine() + 1);
+            $lines = array_slice(
+                file($ref->getFileName()),
+                $ref->getStartLine() - 1,
+                $ref->getEndLine() - $ref->getStartLine() + 1
+            );
             $code = preg_replace('~/\*.*?\*/~s', '', implode('', $lines));
             foreach ($old as $needle) {
                 $this->assertStringNotContainsString($needle, $code, "$method must not use $needle");
@@ -2143,7 +2154,7 @@ final class lib_test extends \advanced_testcase {
             $this->assertStringNotContainsString('fetch_tipo', $code, $method);
         }
 
-        // conexiones.php, the only endpoint of the views, has no other report call.
+        // The conexiones.php file, the only endpoint of the views, has no other report call.
         $source = file_get_contents(__DIR__ . '/../conexiones.php');
         $this->assertStringNotContainsString('fetch_visionado', $source);
         $this->assertStringNotContainsString('fetch_cards', $source);
@@ -2171,7 +2182,10 @@ final class lib_test extends \advanced_testcase {
             ],
         ];
         $delayed = $client::summarise(['datosInforme' => ['General' => $general, 'Clases' => $classes]], $client::TIPO_DIFERIDO);
-        $live = $client::summarise(['datosInforme' => ['General' => ['PorcentajeDirecto' => '49%'], 'Clases' => $classes]], $client::TIPO_DIRECTO);
+        $live = $client::summarise(
+            ['datosInforme' => ['General' => ['PorcentajeDirecto' => '49%'], 'Clases' => $classes]],
+            $client::TIPO_DIRECTO
+        );
         $live['ok'] = true;
         $delayed['ok'] = true;
         \report_courseradar\conexiones_store::save((int)$course->id, (int)$user->id, ['live' => $live, 'delayed' => $delayed]);
@@ -2395,7 +2409,11 @@ final class lib_test extends \advanced_testcase {
         $client = \report_courseradar\conexiones_client::class;
         $source = static function (string $method) use ($client): string {
             $ref = new \ReflectionMethod($client, $method);
-            $lines = array_slice(file($ref->getFileName()), $ref->getStartLine() - 1, $ref->getEndLine() - $ref->getStartLine() + 1);
+            $lines = array_slice(
+                file($ref->getFileName()),
+                $ref->getStartLine() - 1,
+                $ref->getEndLine() - $ref->getStartLine() + 1
+            );
             return preg_replace('~/\*.*?\*/~s', '', implode('', $lines));
         };
         foreach (['fetch_user', 'fetch_cards', 'fetch_sessions'] as $method) {
