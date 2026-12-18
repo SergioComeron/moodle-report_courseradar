@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0](https://github.com/SergioComeron/moodle-report_courseradar/compare/v1.12.0...v1.13.0) (2026-12-18)
+
+
+### Features
+
+* barras horizontales y textos de duración en las sesiones ([7c4097a](https://github.com/SergioComeron/moodle-report_courseradar/commit/7c4097a6b91fe10b0b6d9d37ca41ae34ccf408ac))
+* detalle de sesiones con la duración real de cada clase ([3d02881](https://github.com/SergioComeron/moodle-report_courseradar/commit/3d02881620c988714ee5c07297174ac29c69e27c))
+* detalle por sesión con GetInformeAsistenciaAlumno ([05d8ce8](https://github.com/SergioComeron/moodle-report_courseradar/commit/05d8ce818f7a51deba44ca3752a26df9f8b424c2))
+* quitar el detalle de sesiones y separar los informes general y detalle ([f0c6a9b](https://github.com/SergioComeron/moodle-report_courseradar/commit/f0c6a9b6c8432dd46837076e26d2ce1971e9621a))
+* separar sesiones realizadas y por realizar en la vista de alumno ([3689f55](https://github.com/SergioComeron/moodle-report_courseradar/commit/3689f55e6ca229e2128eea56c29547b3c115eee1))
+* show temporary maintenance notice to students while live/on-demand section is disabled ([25cd115](https://github.com/SergioComeron/moodle-report_courseradar/commit/25cd115d048ef4f38d765a7c40a57af559a3b0f5))
+* usar el informe de conexiones para el porcentaje y el detalle de cada clase ([9b4f5ea](https://github.com/SergioComeron/moodle-report_courseradar/commit/9b4f5ea94bab7cb856a3644897ee14f01b2f7f62))
+
+
+### Bug Fixes
+
+* aclara el tope de duración programada en las sesiones del alumno ([634fa6b](https://github.com/SergioComeron/moodle-report_courseradar/commit/634fa6b8b99aa8a2d644e901a89a18c83e7d334f))
+
 ## [1.12.0](https://github.com/SergioComeron/moodle-report_courseradar/compare/v1.11.0...v1.12.0) (2026-10-05)
 
 
