@@ -170,6 +170,7 @@ $string['studentcoverage_desc'] = '% of course resources visited';
 $string['studentengagement']   = 'Student Engagement';
 $string['studentengagement_desc'] = 'Individual activity per student. Click any column header to sort. Expand a row to see resource-level detail.';
 $string['studentintro']        = 'This is your personal activity summary for this course. Only you and your teachers can see it.';
+$string['studentnotice']       = 'Estamos realizando una revisión del procedimiento de consulta de asistencia a clases en directo y diferido, tras detectar algunas inconsistencias puntuales en la información mostrada.<br>Durante este proceso, el servicio permanecerá temporalmente en mantenimiento.<br>Disculpen las molestias.';
 $string['studentshowchart']    = 'Activity over time';
 $string['studentshowchart_desc'] = 'Show the student\'s daily interactions chart.';
 $string['studentshowcomparison'] = 'Comparison with the class';

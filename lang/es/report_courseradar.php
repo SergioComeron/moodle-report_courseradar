@@ -170,6 +170,7 @@ $string['studentcoverage_desc'] = '% de recursos del curso visitados';
 $string['studentengagement']   = 'Actividad por estudiante';
 $string['studentengagement_desc'] = 'Actividad individual de cada alumno. Haz clic en una columna para ordenar. Expande una fila para ver el detalle por recurso.';
 $string['studentintro']        = 'Este es el resumen de tu actividad en este curso. Solo tú y tus profesores podéis verlo.';
+$string['studentnotice']       = 'Estamos realizando una revisión del procedimiento de consulta de asistencia a clases en directo y diferido, tras detectar algunas inconsistencias puntuales en la información mostrada.<br>Durante este proceso, el servicio permanecerá temporalmente en mantenimiento.<br>Disculpen las molestias.';
 $string['studentshowchart']    = 'Actividad a lo largo del tiempo';
 $string['studentshowchart_desc'] = 'Mostrar el gráfico de interacciones diarias del alumno.';
 $string['studentshowcomparison'] = 'Comparación con la clase';

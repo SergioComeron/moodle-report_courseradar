@@ -48,6 +48,14 @@ if (!$canview) {
     }
 }
 
+// While the "live / on-demand sessions" student section is disabled, students get
+// no session data (maintenance notice). Teachers (with the view capability) are not affected.
+if (!$canview && !report_courseradar_student_display()['studentshowconexiones']) {
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['ok' => false, 'rows' => []], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
 $user = $DB->get_record('user', ['id' => $userid, 'deleted' => 0], '*', MUST_EXIST);
 $refresh = optional_param('refresh', 0, PARAM_BOOL);
 

@@ -94,6 +94,16 @@ if (!$isstudentview) {
 // Enrolled students (without the view capability) see their own personal
 // metrics for the whole course, plus an anonymous comparison with the class
 // average. No date filter is applied: data covers the entire course history.
+// While the "live / on-demand sessions" student section is disabled, the student
+// self-view shows only a maintenance notice. No student data is loaded and no API
+// call is made. With the section enabled, the student view works as usual.
+if ($isstudentview && !report_courseradar_student_display()['studentshowconexiones']) {
+    echo $OUTPUT->header();
+    echo $OUTPUT->notification(get_string('studentnotice', 'report_courseradar'), 'info', false);
+    echo $OUTPUT->footer();
+    exit;
+}
+
 if ($isstudentview) {
     $myid    = (int)$USER->id;
     $display = report_courseradar_student_display();

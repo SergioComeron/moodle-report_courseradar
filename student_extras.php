@@ -40,6 +40,14 @@ if (!$canview && !$isstudent) {
     require_capability('report/courseradar:view', $context);
 }
 
+// While the "live / on-demand sessions" student section is disabled, students get
+// no data (maintenance notice).
+if ($isstudent && !report_courseradar_student_display()['studentshowconexiones']) {
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(new stdClass());
+    exit;
+}
+
 $myid      = (int)$USER->id;
 $display   = report_courseradar_student_display();
 $students  = report_courseradar_get_students($context);
