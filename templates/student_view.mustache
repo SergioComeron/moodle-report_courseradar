@@ -137,7 +137,7 @@
         <div class="card-body">
           <div class="cr-stat" id="cr-stu-live">{{#conexstale}}<span class="spinner-border spinner-border-sm text-muted" role="status"></span>{{/conexstale}}{{^conexstale}}{{conexioneslive}}{{/conexstale}}</div>
           <div class="cr-stat-label">{{#str}}conexioneslive, report_courseradar{{/str}}</div>
-          <div class="small text-muted">{{#str}}conexioneslive_desc, report_courseradar{{/str}}</div>
+          <div class="small text-muted">{{#str}}conexioneslivepct, report_courseradar{{/str}}</div>
         </div>
       </div>
     </div>
@@ -146,17 +146,36 @@
         <div class="card-body">
           <div class="cr-stat" id="cr-stu-delayed">{{#conexstale}}<span class="spinner-border spinner-border-sm text-muted" role="status"></span>{{/conexstale}}{{^conexstale}}{{conexionesdelayed}}{{/conexstale}}</div>
           <div class="cr-stat-label">{{#str}}conexionesdelayed, report_courseradar{{/str}}</div>
-          <div class="small text-muted">{{#str}}conexionesdelayed_desc, report_courseradar{{/str}}</div>
+          <div class="small text-muted">{{#str}}conexionesdelayedpct, report_courseradar{{/str}}</div>
         </div>
       </div>
     </div>
     {{/showconexiones}}
   </div>
   {{#showconexiones}}
-    <p class="small text-muted {{#conexionesupdated}}mb-1{{/conexionesupdated}}{{^conexionesupdated}}mb-4{{/conexionesupdated}}">{{#str}}conexionesviewdelay, report_courseradar{{/str}}</p>
-    {{#conexionesupdated}}
-    <p class="small text-muted mb-4">{{conexionesupdated}}</p>
-    {{/conexionesupdated}}
+    <p class="small text-muted mb-2">{{#str}}conexionesviewdelay, report_courseradar{{/str}}</p>
+    {{> report_courseradar/sessions_list}}
+    <div class="card cr-card cr-sessions-wrap mb-4" id="cr-sessions">
+      <div class="card-body">
+        <p class="small text-muted mb-2">{{#str}}conexionesdetailintro, report_courseradar{{/str}}</p>
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <h5 class="mb-0 fw-bold">{{#str}}visionadosessions, report_courseradar{{/str}}</h5>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="cr-sessions-detail"
+                  aria-expanded="false" aria-controls="cr-sessions-panel">
+            {{#str}}details, report_courseradar{{/str}}
+          </button>
+        </div>
+        <div id="cr-sessions-panel" class="d-none mt-3">
+          <div class="d-flex flex-wrap justify-content-end align-items-center gap-2 mb-2">
+            <div class="cr-session-legend small">
+              <span><i class="cr-swatch cr-swatch-live" aria-hidden="true"></i> {{#str}}visionadolive, report_courseradar{{/str}}</span>
+              <span><i class="cr-swatch cr-swatch-rec" aria-hidden="true"></i> {{#str}}visionadorecording, report_courseradar{{/str}}</span>
+            </div>
+          </div>
+          <div id="cr-sessions-body"></div>
+        </div>
+      </div>
+    </div>
   {{/showconexiones}}
   {{/haskpis}}
 
@@ -398,6 +417,26 @@ document.addEventListener('DOMContentLoaded', function() {
         })
         .catch(function() { /* KPIs already shown. */ });
 
+    {{#showconexiones}}
+    var sessionRows = {{{conexionsessionsjson}}};
+    var sessionsPending = {{#conexstale}}true{{/conexstale}}{{^conexstale}}false{{/conexstale}};
+    var renderOpenSessions = function() {};
+    var paintConexStat = function(el) {
+        if (!el || el.dataset.pctonly === '1') {
+            return;
+        }
+        var text = (el.textContent || '').trim();
+        var match = text.match(/(\d+(?:[.,]\d+)?%)\s*$/);
+        if (!match) {
+            return;
+        }
+        el.dataset.pctonly = '1';
+        el.textContent = match[1];
+    };
+    paintConexStat(document.getElementById('cr-stu-live'));
+    paintConexStat(document.getElementById('cr-stu-delayed'));
+    {{/showconexiones}}
+
     {{#conexstale}}
     var url = '{{wwwroot}}/report/courseradar/conexiones.php'
         + '?id={{courseid}}&userid={{myid}}&refresh=1&sesskey={{sesskey}}';
@@ -408,18 +447,105 @@ document.addEventListener('DOMContentLoaded', function() {
             var delayed = document.getElementById('cr-stu-delayed');
             if (live && data.live && data.live.label) {
                 live.textContent = data.live.label;
+                if (typeof paintConexStat === 'function') {
+                    paintConexStat(live);
+                }
             }
             if (delayed && data.delayed && data.delayed.label) {
                 delayed.textContent = data.delayed.label;
+                if (typeof paintConexStat === 'function') {
+                    paintConexStat(delayed);
+                }
             }
+            if (Array.isArray(data.sessions)) {
+                sessionRows = data.sessions;
+            }
+            sessionsPending = false;
+            renderOpenSessions();
         })
-        .catch(function() { /* Keep cached placeholders. */ });
+        .catch(function() {
+            /* Keep cached placeholders. */
+            sessionsPending = false;
+            renderOpenSessions();
+        });
     {{/conexstale}}
+
+    {{#showconexiones}}
+    var sessionBody = document.getElementById('cr-sessions-body');
+    var sessionBtn = document.getElementById('cr-sessions-detail');
+    var sessionPanel = document.getElementById('cr-sessions-panel');
+    var sessionsLoading = {{#quote}}{{#str}}visionadoloading, report_courseradar{{/str}}{{/quote}};
+    var sessionsFromApi = false;
+    var showStoredSessions = function() {
+        if (!sessionBody || !window.crSessions) {
+            return;
+        }
+        if (sessionRows.length) {
+            sessionBody.innerHTML = window.crSessions.render({ok: true, rows: sessionRows});
+            return;
+        }
+        if (sessionsPending) {
+            // The card refresh is running: it brings the class list with it.
+            sessionBody.innerHTML = '<p class="small text-muted mb-0">' + sessionsLoading + '</p>';
+            return;
+        }
+        if (sessionsFromApi) {
+            sessionBody.innerHTML = window.crSessions.render({ok: true, rows: []});
+            return;
+        }
+        // Nothing stored yet. Ask for the class list: it comes from the cached
+        // GetInformeAsistenciaAlumno answers while those last.
+        sessionsFromApi = true;
+        sessionBody.innerHTML = '<p class="small text-muted mb-0">' + sessionsLoading + '</p>';
+        var url = '{{wwwroot}}/report/courseradar/conexiones.php'
+            + '?id={{courseid}}&userid={{myid}}&visionado=1&sesskey={{sesskey}}';
+        fetch(url, {credentials: 'same-origin'})
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                if (data && data.ok !== false && Array.isArray(data.rows)) {
+                    sessionRows = data.rows;
+                }
+                sessionBody.innerHTML = window.crSessions.render(data);
+            })
+            .catch(function() {
+                sessionBody.innerHTML = window.crSessions.render({ok: false, rows: []});
+            });
+    };
+    renderOpenSessions = function() {
+        if (!sessionPanel || sessionPanel.classList.contains('d-none')) {
+            return;
+        }
+        showStoredSessions();
+    };
+    if (sessionBtn && sessionPanel) {
+        sessionBtn.addEventListener('click', function() {
+            var open = sessionBtn.getAttribute('aria-expanded') === 'true';
+            if (open) {
+                sessionPanel.classList.add('d-none');
+                sessionBtn.setAttribute('aria-expanded', 'false');
+                return;
+            }
+            sessionPanel.classList.remove('d-none');
+            sessionBtn.setAttribute('aria-expanded', 'true');
+            showStoredSessions();
+        });
+    }
+    {{/showconexiones}}
 });
 </script>
 
 <style>
 .cr-student .cr-stat        { font-size: 2rem; font-weight: 700; line-height: 1.1; }
+.cr-student .cr-stat-time   { display: block; }
+.cr-student .cr-stat-pct    { display: block; font-size: 1.15rem; margin-top: .35rem; }
+.cr-student .cr-stat-pcthint {
+    display: block;
+    font-size: .75rem;
+    font-weight: 500;
+    line-height: 1.25;
+    color: #6c757d;
+    margin-top: .2rem;
+}
 .cr-student .cr-stat-label  { font-size: .9rem; font-weight: 600; margin-top: .25rem; }
 .cr-student .cr-card        { border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,.08); }
 .cr-student .cr-cmp-progress { height: 10px; border-radius: 6px; overflow: hidden; }

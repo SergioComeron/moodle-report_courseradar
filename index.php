@@ -94,6 +94,16 @@ if (!$isstudentview) {
 // Enrolled students (without the view capability) see their own personal
 // metrics for the whole course, plus an anonymous comparison with the class
 // average. No date filter is applied: data covers the entire course history.
+// While the "live / on-demand sessions" student section is disabled, the student
+// self-view shows only a maintenance notice. No student data is loaded and no API
+// call is made. With the section enabled, the student view works as usual.
+if ($isstudentview && !report_courseradar_student_display()['studentshowconexiones']) {
+    echo $OUTPUT->header();
+    echo $OUTPUT->notification(get_string('studentnotice', 'report_courseradar'), 'info', false);
+    echo $OUTPUT->footer();
+    exit;
+}
+
 if ($isstudentview) {
     $myid    = (int)$USER->id;
     $display = report_courseradar_student_display();
@@ -229,19 +239,16 @@ if ($isstudentview) {
 
     $conexioneslive    = null;
     $conexionesdelayed = null;
-    $conexionesupdated = '';
+    $conexionsessionsjson = '[]';
     if ($showconexiones) {
         $stored = \report_courseradar\conexiones_store::get($courseid, $myid);
         $export = \report_courseradar\conexiones_store::export($stored);
         $conexioneslive    = $export['live'];
         $conexionesdelayed = $export['delayed'];
-        if (\report_courseradar\conexiones_store::is_fresh($stored) && !empty($export['timefetched'])) {
-            $conexionesupdated = get_string(
-                'conexionesupdated',
-                'report_courseradar',
-                userdate((int)$export['timefetched'], get_string('strftimedatetimeshort', 'langconfig'))
-            );
-        }
+        $conexionsessionsjson = json_encode(
+            $export['sessions'] ?? [],
+            JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
+        );
     }
 
     // Pending resources: visible to me, not yet visited, with a viewable URL.
@@ -327,7 +334,8 @@ if ($isstudentview) {
         'conexionesliverows' => $conexioneslive['rows'] ?? [],
         'conexionesdelayedrows' => $conexionesdelayed['rows'] ?? [],
         'hasconexionesrows' => !empty($conexioneslive['rows']) || !empty($conexionesdelayed['rows']),
-        'conexionesupdated' => $conexionesupdated,
+        'conexionsessionsjson' => $conexionsessionsjson,
+
         'pendingcolclass' => $showchart ? 'col-lg-6' : 'col-12',
         'chartcolclass' => $showpending ? 'col-lg-6' : 'col-12',
         'hasdedication' => $showdedication,
@@ -835,6 +843,11 @@ if ($hasconexiones && !empty($students)) {
 
 // Output.
 echo $OUTPUT->header();
+if ($hasconexiones) {
+    // Styles and window.crSessions.render(), the per-class detail shared with the student view.
+    // The teacher sees the written detail only, without the per-session bars.
+    echo $OUTPUT->render_from_template('report_courseradar/sessions_list', ['teacher' => true]);
+}
 // phpcs:disable
 ?>
 <style>
@@ -1007,24 +1020,13 @@ function crLoadConexiones() {
         var all = document.querySelectorAll('[data-cr-conexiones]');
         var total = all.length;
         var done = 0;
-        var oldest = 0;
         all.forEach(function(c) {
-            if (c.getAttribute('data-cr-fresh') !== '1') {
-                return;
-            }
-            done++;
-            var ts = parseInt(c.getAttribute('data-timefetched') || '0', 10);
-            if (ts && (oldest === 0 || ts < oldest)) {
-                oldest = ts;
+            if (c.getAttribute('data-cr-fresh') === '1') {
+                done++;
             }
         });
         if (total > 0 && done === total) {
-            var when = oldest ? new Date(oldest * 1000).toLocaleString(undefined, {
-                day: 'numeric', month: 'short', year: 'numeric',
-                hour: '2-digit', minute: '2-digit'
-            }) : '';
-            var tpl = el.getAttribute('data-allupdated') || '{$a}';
-            el.textContent = tpl.replace('{$a}', when);
+            el.textContent = '';
             if (waitingExport) {
                 waitingExport = false;
                 crDownloadZoomCsv();
@@ -1101,10 +1103,18 @@ function crLoadConexiones() {
                 if (liveCell) {
                     liveCell.setAttribute('data-cr-fresh', '1');
                     liveCell.setAttribute('data-timefetched', data.timefetched || 0);
-                    liveCell.setAttribute('data-live-rows', JSON.stringify((data.live && data.live.rows) || []));
-                    liveCell.setAttribute('data-delayed-rows', JSON.stringify((data.delayed && data.delayed.rows) || []));
                     liveCell.setAttribute('data-live-label', (data.live && data.live.label) || '');
                     liveCell.setAttribute('data-delayed-label', (data.delayed && data.delayed.label) || '');
+                    // The class detail of this student is out of date. The refresh has just
+                    // cached the answers, so loading it again does not call the API.
+                    var sessionsSlot = document.querySelector('[data-cr-sessions="' + uid + '"]');
+                    if (sessionsSlot) {
+                        sessionsSlot.removeAttribute('data-cr-loaded');
+                        var sessionsRow = sessionsSlot.closest('tr');
+                        if (sessionsRow && sessionsRow.style.display === 'table-row') {
+                            crLoadSessions(sessionsSlot);
+                        }
+                    }
                 }
                 setStatusDone(data.timefetched || 0);
             })
@@ -1204,90 +1214,38 @@ function crToggle(btn, rowId) {
     } else {
         row.style.display = 'table-row';
         btn.classList.add('cr-btn-active');
-        var slot = row.querySelector('[data-cr-conex-detail]');
-        if (slot && slot.getAttribute('data-loaded') !== '1') {
-            crLoadConexDetail(slot);
+        var slot = row.querySelector('[data-cr-sessions]');
+        var panel = slot ? slot.closest('.cr-dtab-panel') : null;
+        if (slot && panel && !panel.classList.contains('d-none')) {
+            crLoadSessions(slot);
         }
     }
 }
 
-function crLoadConexDetail(slot) {
-    var uid = slot.getAttribute('data-cr-conex-detail');
-    var courseid = <?php echo (int)$courseid; ?>;
-    var sesskey = (typeof M !== 'undefined' && M.cfg) ? M.cfg.sesskey : '';
-    var base = M.cfg.wwwroot + '/report/courseradar/conexiones.php'
-        + '?id=' + courseid + '&userid=' + uid + '&sesskey=' + encodeURIComponent(sesskey);
-    var load = function(refresh) {
-        var url = base + (refresh ? '&refresh=1' : '');
-        fetch(url, {credentials: 'same-origin'})
-            .then(function(r) { return r.json(); })
-            .then(function(data) {
-                var liveRows = crConexRows(data.live);
-                var delayedRows = crConexRows(data.delayed);
-                var hasTime = (data.live && data.live.seconds) || (data.delayed && data.delayed.seconds);
-                if (!refresh && !liveRows.length && !delayedRows.length && hasTime) {
-                    load(true);
-                    return;
-                }
-                slot.setAttribute('data-loaded', '1');
-                slot.innerHTML = crRenderConexDetail(data);
-            })
-            .catch(function() {
-                slot.textContent = '—';
-            });
-    };
-    load(true);
-}
-
-function crConexRows(block) {
-    if (!block || !block.rows) {
-        return [];
+/* Class-by-class detail of one student: GetInformeAsistenciaAlumno, tipo 1 and tipo 2. */
+function crLoadSessions(slot) {
+    if (slot.getAttribute('data-cr-loaded') === '1' || slot.getAttribute('data-cr-loading') === '1') {
+        return;
     }
-    if (Array.isArray(block.rows)) {
-        return block.rows;
-    }
-    return Object.keys(block.rows).map(function(k) { return block.rows[k]; });
-}
-
-function crRenderConexDetail(data) {
-    var liveRows = crConexRows(data.live);
-    var delayedRows = crConexRows(data.delayed);
-    var liveLabel = (data.live && data.live.label) ? data.live.label : '—';
-    var delayedLabel = (data.delayed && data.delayed.label) ? data.delayed.label : '—';
-    var h = '<div class="cr-conex-block">';
-    h += '<small class="fw-semibold d-block mb-1">' + <?php echo json_encode(get_string('conexioneslive', 'report_courseradar')); ?>
-        + ' <span class="text-muted fw-normal">(' + liveLabel + ')</span></small>';
-    h += crConexRowsList(liveRows, true);
-    h += '</div><div class="cr-conex-block mb-0">';
-    h += '<small class="fw-semibold d-block mb-1">' + <?php echo json_encode(get_string('conexionesdelayed', 'report_courseradar')); ?>
-        + ' <span class="text-muted fw-normal">(' + delayedLabel + ')</span></small>';
-    h += crConexRowsList(delayedRows, false);
-    h += '</div>';
-    return h;
-}
-
-function crConexRowsList(rows, isLive) {
-    if (!rows.length) {
-        return '<p class="small text-muted mb-0">' + <?php echo json_encode(get_string('conexionesnodetail', 'report_courseradar')); ?> + '</p>';
-    }
-    var h = '';
-    rows.forEach(function(row) {
-        var when = row.when || row.title || '';
-        var dur = row.duration || '';
-        var span = '';
-        if (row.start || row.end) {
-            span = (row.start || '') + (row.start && row.end ? '–' : '') + (row.end || '');
-        }
-        h += '<span class="cr-ses-chip"><span>' + when + '</span>';
-        if (isLive && span) {
-            h += '<span class="text-muted">' + span + '</span>';
-        }
-        if (dur) {
-            h += '<span class="cr-ses-dur">' + dur + '</span>';
-        }
-        h += '</span>';
-    });
-    return h;
+    slot.setAttribute('data-cr-loading', '1');
+    slot.innerHTML = '<p class="small text-muted mb-0"><span class="spinner-border spinner-border-sm" role="status"></span></p>';
+    var url = M.cfg.wwwroot + '/report/courseradar/conexiones.php'
+        + '?id=<?php echo (int)$courseid; ?>&userid=' + encodeURIComponent(slot.getAttribute('data-cr-sessions'))
+        + '&visionado=1&sesskey=' + encodeURIComponent(M.cfg.sesskey);
+    fetch(url, {credentials: 'same-origin'})
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            slot.innerHTML = window.crSessions.render(data);
+            if (data && data.ok !== false) {
+                slot.setAttribute('data-cr-loaded', '1');
+            }
+        })
+        .catch(function() {
+            slot.innerHTML = window.crSessions.render({ok: false, rows: []});
+        })
+        .then(function() {
+            slot.removeAttribute('data-cr-loading');
+        });
 }
 
 function crSwitchDetailTab(btn, panel) {
@@ -1301,6 +1259,10 @@ function crSwitchDetailTab(btn, panel) {
     var target = wrap.querySelector('[data-cr-panel="' + panel + '"]');
     if (target) {
         target.classList.remove('d-none');
+        var slot = target.querySelector('[data-cr-sessions]');
+        if (slot) {
+            crLoadSessions(slot);
+        }
     }
 }
 
@@ -2632,13 +2594,9 @@ function crDrawScatter() {
     <?php if ($hasconexiones): ?>
     <div class="small text-muted mt-1" id="cr-conex-status"
          data-progress="<?php echo s(get_string('conexionesprogress', 'report_courseradar',
-             (object)['done' => 'DONE', 'total' => 'TOTAL'])); ?>"
-         data-allupdated="<?php echo s(get_string('conexionesallupdated', 'report_courseradar')); ?>">
+             (object)['done' => 'DONE', 'total' => 'TOTAL'])); ?>">
       <?php
-        if ($conextotal > 0 && $conexfreshn === $conextotal && $conexoldest) {
-            echo get_string('conexionesallupdated', 'report_courseradar',
-                userdate($conexoldest, get_string('strftimedatetimeshort', 'langconfig')));
-        } else {
+        if (!($conextotal > 0 && $conexfreshn === $conextotal)) {
             echo report_courseradar_loading() . ' '
                 . get_string('conexionesprogress', 'report_courseradar',
                     (object)['done' => $conexfreshn, 'total' => $conextotal]);
@@ -2808,8 +2766,6 @@ function crDrawScatter() {
                 $delayedlabel = ($crow && (string)$crow->delayedlabel !== '') ? s($crow->delayedlabel) : report_courseradar_loading();
                 $livesecs = $crow ? (int)$crow->liveseconds : 0;
                 $delayedsecs = $crow ? (int)$crow->delayedseconds : 0;
-                $liverowsjson = ($crow && !empty($crow->liverows)) ? $crow->liverows : '[]';
-                $delayedrowsjson = ($crow && !empty($crow->delayedrows)) ? $crow->delayedrows : '[]';
             ?>
             <td class="text-center <?php echo ($crow && (string)$crow->livelabel !== '') ? 'fw-semibold' : 'text-muted'; ?>"
                 data-cr-conexiones="<?php echo (int)$uid; ?>"
@@ -2818,8 +2774,6 @@ function crDrawScatter() {
                 data-fullname="<?php echo s(fullname($stu)); ?>"
                 data-cr-fresh="<?php echo $conexfresh ? '1' : '0'; ?>"
                 data-timefetched="<?php echo $crow ? (int)$crow->timefetched : 0; ?>"
-                data-live-rows="<?php echo s($liverowsjson); ?>"
-                data-delayed-rows="<?php echo s($delayedrowsjson); ?>"
                 data-live-label="<?php echo s($crow ? (string)$crow->livelabel : ''); ?>"
                 data-delayed-label="<?php echo s($crow ? (string)$crow->delayedlabel : ''); ?>"
                 data-sort="<?php echo $livesecs; ?>"><?php echo $livelabel; ?></td>
@@ -2927,20 +2881,17 @@ function crDrawScatter() {
           <tr id="<?php echo $studetailid; ?>" class="cr-detail-row" style="display:none;">
             <td colspan="<?php echo $stucols; ?>">
               <div class="cr-detail-inner p-3">
+                <?php if ($hasconexiones): ?>
                 <div class="cr-dtabs">
-                  <?php if ($hasconexiones): ?>
                   <button type="button" class="cr-dtab active" onclick="event.stopPropagation(); crSwitchDetailTab(this,'zoom')">
-                    <?php echo get_string('conexioneslive', 'report_courseradar'); ?> / <?php echo get_string('conexionesdelayed', 'report_courseradar'); ?>
+                    <?php echo get_string('visionadosessions', 'report_courseradar'); ?>
                   </button>
-                  <?php endif; ?>
-                  <button type="button" class="cr-dtab <?php echo $hasconexiones ? '' : 'active'; ?>"
-                          onclick="event.stopPropagation(); crSwitchDetailTab(this,'res')">
+                  <button type="button" class="cr-dtab" onclick="event.stopPropagation(); crSwitchDetailTab(this,'res')">
                     <?php echo get_string('resourcesvisited', 'report_courseradar'); ?>
                   </button>
                 </div>
-                <?php if ($hasconexiones): ?>
-                <div class="cr-dtab-panel cr-conex-detail" data-cr-panel="zoom" data-cr-conex-detail="<?php echo (int)$uid; ?>">
-                  <?php echo report_courseradar_loading(true); ?>
+                <div class="cr-dtab-panel cr-sessions-wrap" data-cr-panel="zoom">
+                  <div data-cr-sessions="<?php echo (int)$uid; ?>"><?php echo report_courseradar_loading(true); ?></div>
                 </div>
                 <?php endif; ?>
                 <div class="cr-dtab-panel cr-detail-modules <?php echo $hasconexiones ? 'd-none' : ''; ?>" data-cr-panel="res">

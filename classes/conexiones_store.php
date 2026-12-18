@@ -136,8 +136,9 @@ class conexiones_store {
      * @param int $courseid
      * @param int $userid
      * @param array $data fetch_user() payload
+     * @param bool $keepstoredrows Card refresh has no class list. Leave the stored rows.
      */
-    public static function save(int $courseid, int $userid, array $data): void {
+    public static function save(int $courseid, int $userid, array $data, bool $keepstoredrows = false): void {
         global $DB;
         if (!self::table_exists()) {
             return;
@@ -157,7 +158,9 @@ class conexiones_store {
             $fields['liveseconds']    = (int)($live['seconds'] ?? 0);
             $fields['delayedlabel']   = (string)($delayed['label'] ?? '');
             $fields['delayedseconds'] = (int)($delayed['seconds'] ?? 0);
-            if ($DB->get_manager()->field_exists('report_courseradar_conex', 'liverows')) {
+            $writerows = !$keepstoredrows
+                && $DB->get_manager()->field_exists('report_courseradar_conex', 'liverows');
+            if ($writerows) {
                 $fields['liverows']    = json_encode($live['rows'] ?? [], JSON_UNESCAPED_UNICODE);
                 $fields['delayedrows'] = json_encode($delayed['rows'] ?? [], JSON_UNESCAPED_UNICODE);
             }
@@ -215,6 +218,7 @@ class conexiones_store {
                 'seconds' => $row ? (int)$row->delayedseconds : 0,
                 'rows'    => $delayedrows,
             ],
+            'sessions' => conexiones_client::sessions_from_informe($liverows, $delayedrows),
             'timefetched' => $fetched,
             'stale'       => !self::is_fresh($row),
         ];
@@ -225,9 +229,12 @@ class conexiones_store {
      *
      * @param \stdClass $course
      * @param \stdClass $user
+     * @param bool $cards Kept for old callers and ignored: GetInformeAsistenciaAlumno
+     *                    sends the totals and the class list together, so the stored
+     *                    class rows are always refreshed with the cards.
      * @return array
      */
-    public static function refresh_user(\stdClass $course, \stdClass $user): array {
+    public static function refresh_user(\stdClass $course, \stdClass $user, bool $cards = false): array {
         $data = conexiones_client::fetch_user($course, $user, true);
         self::save((int)$course->id, (int)$user->id, $data);
         $out = self::export(self::get((int)$course->id, (int)$user->id));

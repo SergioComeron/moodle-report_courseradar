@@ -1,0 +1,309 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template report_courseradar/sessions_list
+
+    Renderer shared by the student view and the teacher's student detail for the
+    per-class session list. It only defines the styles and
+    window.crSessions.render(data), which returns the HTML of the list.
+    The caller wraps the output in an element with the cr-sessions-wrap class.
+
+    data is the answer of conexiones.php?visionado=1: {ok: bool, rows: [...]}.
+    Each row has when, start, live, delayed, livelabel, delayedlabel, classlabel,
+    classseconds, planseconds, future, recordingvalid, subject and teacher.
+
+    Context variables required for this template:
+    * teacher - Optional. True in the teacher view: the per-session bars are left
+      out, only the written detail is shown, and each session shows its subject
+      and teacher. The student view leaves it unset: it keeps the bars and does
+      not show the subject or the teacher.
+
+    Example context (json):
+    {
+        "teacher": true
+    }
+}}
+<style>
+.cr-sessions-wrap .cr-session-kind { font-weight: 600; }
+.cr-sessions-wrap .cr-session-legend { display: flex; gap: 1rem; color: #495057; }
+.cr-sessions-wrap .cr-swatch {
+    display: inline-block;
+    width: .85rem;
+    height: .3rem;
+    margin-right: .35rem;
+    border-radius: 2px;
+    vertical-align: 1px;
+}
+.cr-sessions-wrap .cr-swatch-live { background: #0d6efd; }
+.cr-sessions-wrap .cr-swatch-rec { background: #0f766e; }
+.cr-sessions-wrap .cr-session {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: .15rem;
+    padding: .75rem 0;
+    border-bottom: 1px solid #e9ecef;
+}
+.cr-sessions-wrap .cr-session:last-child { border-bottom: 0; }
+.cr-sessions-wrap .cr-session-main {
+    display: flex;
+    gap: 1rem;
+    align-items: center;
+}
+.cr-sessions-wrap .cr-session-when { flex: 0 0 14.5rem; width: 14.5rem; white-space: nowrap; }
+.cr-sessions-wrap .cr-session-clock { white-space: nowrap; }
+.cr-sessions-wrap .cr-session-meta { white-space: normal; font-size: .8rem; line-height: 1.25; }
+.cr-sessions-wrap .cr-session-counts { line-height: 1.25; }
+.cr-sessions-wrap .cr-session-cols {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: .35rem;
+    align-items: stretch;
+    min-width: 0;
+}
+.cr-sessions-wrap .cr-session-metric {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    min-width: 0;
+}
+.cr-sessions-wrap .cr-session-colwell {
+    flex: 0 0 12rem;
+    width: 12rem;
+    height: 8px;
+    display: flex;
+    align-items: stretch;
+    background: #e9ecef;
+    border-radius: 4px;
+    overflow: hidden;
+}
+.cr-sessions-wrap .cr-session-upcoming .cr-session-when,
+.cr-sessions-wrap .cr-session-upcoming .cr-session-time {
+    color: #8b95a1;
+    font-weight: 500;
+}
+.cr-sessions-wrap .cr-session-upcoming .cr-session-live-name,
+.cr-sessions-wrap .cr-session-upcoming .cr-session-rec-name {
+    color: #8b95a1;
+}
+.cr-sessions-wrap .cr-session-upcoming .cr-session-colwell {
+    background: #f1f3f5;
+}
+.cr-sessions-wrap .cr-session-pill {
+    flex: 0 0 auto;
+    margin-left: .5rem;
+    background: #e7f1ff;
+    color: #0d6efd;
+    border-radius: 999px;
+    padding: .15rem .7rem;
+    font-size: .75rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+.cr-sessions-wrap .cr-session-col { height: 100%; border-radius: 4px; }
+.cr-sessions-wrap .cr-session-live { background: #0d6efd; }
+.cr-sessions-wrap .cr-session-rec { background: #0f766e; }
+.cr-sessions-wrap .cr-session-time {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    font-size: .8rem;
+}
+.cr-sessions-wrap .cr-session-live-name { color: #0d6efd; }
+.cr-sessions-wrap .cr-session-rec-name { color: #0f766e; }
+@media (max-width: 575.98px) {
+    .cr-sessions-wrap .cr-session-main { flex-direction: column; align-items: stretch; }
+    .cr-sessions-wrap .cr-session-when { width: auto; flex-basis: auto; }
+}
+</style>
+<script>
+(function() {
+    var text = {
+        empty: {{#quote}}{{#str}}conexionesnodetail, report_courseradar{{/str}}{{/quote}},
+        error: {{#quote}}{{#str}}conexioneserror, report_courseradar{{/str}}{{/quote}},
+        at: {{#quote}}{{#str}}visionadoat, report_courseradar{{/str}}{{/quote}},
+        total: {{#quote}}{{#str}}visionadototal, report_courseradar{{/str}}{{/quote}},
+        counts: {{#quote}}{{#str}}visionadocounts, report_courseradar{{/str}}{{/quote}},
+        attended: {{#quote}}{{#str}}visionadoattended, report_courseradar{{/str}}{{/quote}},
+        watched: {{#quote}}{{#str}}visionadowatched, report_courseradar{{/str}}{{/quote}},
+        deferred: {{#quote}}{{#str}}visionadodeferred, report_courseradar{{/str}}{{/quote}},
+        liveWhen: {{#quote}}{{#str}}visionadolivewhen, report_courseradar{{/str}}{{/quote}},
+        held: {{#quote}}{{#str}}visionadoheld, report_courseradar{{/str}}{{/quote}},
+        upcoming: {{#quote}}{{#str}}visionadoupcoming, report_courseradar{{/str}}{{/quote}},
+        soon: {{#quote}}{{#str}}visionadosoon, report_courseradar{{/str}}{{/quote}},
+        invalid: {{#quote}}{{#str}}visionadorecordinginvalid, report_courseradar{{/str}}{{/quote}},
+        subject: {{#quote}}{{#str}}visionadosubject, report_courseradar{{/str}}{{/quote}},
+        teacher: {{#quote}}{{#str}}visionadoteacher, report_courseradar{{/str}}{{/quote}}
+    };
+    var esc = function(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, function(ch) {
+            return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch];
+        });
+    };
+    var formatClock = function(seconds) {
+        var total = Math.floor(Number(seconds) || 0);
+        if (total <= 0) {
+            return '';
+        }
+        var hours = Math.floor(total / 3600);
+        var mins = Math.floor((total % 3600) / 60);
+        if (hours > 0) {
+            return mins > 0 ? hours + 'h ' + mins + 'm' : hours + 'h';
+        }
+        if (mins > 0) {
+            return mins + 'm';
+        }
+        return '< 1m';
+    };
+    // The API gives the student's share of the class only as a percentage, so the
+    // detail shows that percentage as written, without the time it would stand for.
+    // A missing value, or a zero written as 0, is shown as 0%.
+    var sideLabel = function(label) {
+        var shown = (label == null) ? '' : String(label).trim();
+        if (shown === '' || shown === '0' || shown === '\u2014' || shown === '-') {
+            return '0%';
+        }
+        return shown;
+    };
+    var columnHeight = function(seconds, scale) {
+        if (!(scale > 0) || !(seconds > 0)) {
+            return 0;
+        }
+        return Math.max(1, Math.min(100, Math.round(100 * seconds / scale)));
+    };
+    var bar = function(fillClass, width) {
+        var col = width > 0
+            ? '<div class="cr-session-col ' + fillClass + '" style="width:' + width + '%"></div>'
+            : '';
+        return '<div class="cr-session-colwell">' + col + '</div>';
+    };
+    var label = function(nameClass, content) {
+        return '<span class="cr-session-time ' + nameClass + '">' + content + '</span>';
+    };
+    // The teacher view asks for the written detail only.
+    var showBars = {{#teacher}}false{{/teacher}}{{^teacher}}true{{/teacher}};
+    // Subject and teacher are shown in the teacher view only.
+    var showMeta = {{#teacher}}true{{/teacher}}{{^teacher}}false{{/teacher}};
+    var renderRows = function(rows, upcoming) {
+        var html = '';
+        rows.forEach(function(row) {
+            var when = esc(row.when || '');
+            if (row.start) {
+                when += ' ' + esc(text.at) + ' ' + esc(row.start);
+            }
+            var liveSeconds = Number(row.live) || 0;
+            var delayedSeconds = Number(row.delayed) || 0;
+            var classSeconds = Number(row.planseconds) || Number(row.classseconds) || 0;
+            var solo = !row.start && classSeconds <= 0;
+            if (solo) {
+                classSeconds = Math.max(liveSeconds, delayedSeconds);
+            }
+            var showLive = !solo || liveSeconds > 0;
+            var showDelayed = !solo || delayedSeconds > 0;
+            var planSeconds = Number(row.planseconds) || 0;
+            var realSeconds = Number(row.classseconds) || 0;
+            var counted = '';
+            if (!upcoming && planSeconds > 0 && realSeconds > planSeconds) {
+                counted = esc(text.counts) + ' ' + esc(formatClock(planSeconds));
+            }
+            html += '<div class="cr-session' + (upcoming ? ' cr-session-upcoming' : '')
+                + '"><div class="cr-session-main"><div class="cr-session-when"><div class="fw-semibold">'
+                + when + '</div>';
+            if (showMeta && (row.subject || row.teacher)) {
+                var meta = [];
+                if (row.subject) {
+                    meta.push('<div>' + esc(text.subject) + ': ' + esc(row.subject) + '</div>');
+                }
+                if (row.teacher) {
+                    meta.push('<div>' + esc(text.teacher) + ': ' + esc(row.teacher) + '</div>');
+                }
+                html += '<div class="text-muted cr-session-meta">' + meta.join('') + '</div>';
+            }
+            if (row.classlabel) {
+                html += '<div class="text-muted cr-session-clock"><span class="cr-session-kind">'
+                    + esc(text.total) + '</span> ' + esc(row.classlabel) + '</div>';
+            }
+            if (row.recordingvalid === false && !upcoming) {
+                html += '<div class="text-muted cr-session-clock">' + esc(text.invalid) + '</div>';
+            }
+            html += '</div><div class="cr-session-cols">';
+            if (showLive) {
+                html += '<div class="cr-session-metric">';
+                if (showBars) {
+                    html += bar('cr-session-live', columnHeight(liveSeconds, classSeconds));
+                }
+                html += label(
+                    'cr-session-live-name',
+                    esc(text.attended) + ' ' + esc(sideLabel(row.livelabel)) + ' ' + esc(text.liveWhen)
+                );
+                html += '</div>';
+            }
+            if (showDelayed) {
+                html += '<div class="cr-session-metric">';
+                if (showBars) {
+                    html += bar('cr-session-rec', columnHeight(delayedSeconds, classSeconds));
+                }
+                html += label(
+                    'cr-session-rec-name',
+                    esc(text.watched) + ' ' + esc(sideLabel(row.delayedlabel)) + ' ' + esc(text.deferred)
+                );
+                html += '</div>';
+            }
+            html += '</div>';
+            if (upcoming) {
+                html += '<span class="cr-session-pill">' + esc(text.soon) + '</span>';
+            }
+            html += '</div>';
+            if (counted) {
+                html += '<div class="small text-muted cr-session-counts">' + counted + '</div>';
+            }
+            html += '</div>';
+        });
+        return html;
+    };
+    var render = function(data) {
+        var rows = (data && Array.isArray(data.rows)) ? data.rows : [];
+        if (!data || data.ok === false) {
+            return '<p class="small text-danger mb-0">' + esc(text.error) + '</p>';
+        }
+        if (!rows.length) {
+            return '<p class="small text-muted mb-0">' + esc(text.empty) + '</p>';
+        }
+        var held = [];
+        var upcoming = [];
+        rows.forEach(function(row) {
+            if (row.future) {
+                upcoming.push(row);
+            } else {
+                held.push(row);
+            }
+        });
+        var html = '';
+        if (held.length) {
+            html += '<h6 class="fw-semibold mb-0">' + esc(text.held) + '</h6>';
+            html += renderRows(held, false);
+        }
+        if (upcoming.length) {
+            html += '<h6 class="fw-semibold mb-0' + (held.length ? ' mt-4' : '') + '">'
+                + esc(text.upcoming) + '</h6>';
+            html += renderRows(upcoming, true);
+        }
+        return html;
+    };
+    window.crSessions = {render: render};
+})();
+</script>
